@@ -13,12 +13,21 @@ export type NotifItem = {
  */
 export function useNotifications(items: NotifItem[], enabled: boolean) {
   const firedRef = useRef(new Set<string>());
+  const promptingRef = useRef(false);
+  const itemsKey = items.map((i) => `${i.title}::${i.body}`).join("\n");
+
+  // Reset dedup state whenever the item set changes so re-renders with the
+  // same items stay silent, but genuinely new items can fire again.
+  useEffect(() => {
+    firedRef.current = new Set();
+  }, [itemsKey]);
 
   useEffect(() => {
     if (!enabled || !items.length) return;
     if (!("Notification" in window)) return;
 
     const fire = () => {
+      if (Notification.permission !== "granted") return;
       items.forEach(({ title, body }) => {
         const key = `${title}::${body}`;
         if (firedRef.current.has(key)) return;
@@ -29,8 +38,11 @@ export function useNotifications(items: NotifItem[], enabled: boolean) {
 
     if (Notification.permission === "granted") {
       fire();
-    } else if (Notification.permission === "default") {
-      Notification.requestPermission().then(p => {
+    } else if (Notification.permission === "default" && !promptingRef.current) {
+      promptingRef.current = true;
+      Notification.requestPermission().finally(() => {
+        promptingRef.current = false;
+      }).then(p => {
         if (p === "granted") fire();
       });
     }

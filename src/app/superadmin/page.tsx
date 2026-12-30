@@ -3,11 +3,12 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
-import { AdminRequest } from "@/types";
+import type { AdminRequest, PremiumGrant, UserRole } from "@/types";
+import { isPremiumGrantActive } from "@/lib/subscription";
 import {
   Crown, Users, GraduationCap, ShieldCheck, Building2,
   UserCheck, UserX, Clock, AlertCircle, Check, X,
-  ChevronDown, Search, LogOut, Trash2, AlertTriangle,
+  ChevronDown, Search, LogOut, Trash2, AlertTriangle, RefreshCw,
 } from "lucide-react";
 import toast from "react-hot-toast";
 
@@ -22,7 +23,18 @@ async function apiFetch(path: string, options?: RequestInit) {
 
 type Tab        = "overview" | "requests" | "users" | "classes";
 type ReqFilter  = "pending" | "approved" | "rejected";
-type RoleFilter = "all" | "student" | "admin" | "superadmin";
+type RoleFilter = "all" | "student" | "superadmin";
+
+type SuperAdminUser = {
+  uid: string;
+  displayName: string;
+  email: string;
+  role: UserRole;
+  classId: string | null;
+  className: string | null;
+  createdAt: string | null;
+  premiumGrant: PremiumGrant | null;
+};
 
 const INPUT_CLS = "w-full px-4 py-2.5 rounded-xl border border-[#e8e4da] text-sm text-slate-800 outline-none transition-all focus:border-[#b98a2e] focus:ring-2 focus:ring-[rgba(201,168,76,0.18)] bg-white";
 
@@ -40,11 +52,11 @@ const STATUS_CFG: Record<string, { bg: string; color: string; icon: React.Elemen
 
 // ─── Role-change modal ────────────────────────────────────────
 function RoleChangeModal({ user: target, newRole, hasClass, onConfirm, onCancel }: {
-  user: { uid: string; displayName: string; email: string; role: string };
-  newRole: string; hasClass: boolean;
+  user: SuperAdminUser;
+  newRole: UserRole; hasClass: boolean;
   onConfirm: () => void; onCancel: () => void;
 }) {
-  const isDemotion   = target.role === "admin" && newRole !== "admin";
+  const isDemotion   = false;
   const isSuperadmin = newRole === "superadmin";
 
   return (
@@ -63,8 +75,8 @@ function RoleChangeModal({ user: target, newRole, hasClass, onConfirm, onCancel 
         <div className="px-6 py-5 flex flex-col gap-3">
           <p className="text-[13px] text-slate-600">
             Change <span className="font-semibold text-slate-800">{target.displayName || target.email}</span>'s role
-            from <span className="font-semibold capitalize">{target.role === "admin" ? "Class Rep" : target.role}</span> to{" "}
-            <span className="font-semibold capitalize">{newRole === "admin" ? "Class Rep" : newRole}</span>?
+            from <span className="font-semibold capitalize">{target.role}</span> to{" "}
+            <span className="font-semibold capitalize">{newRole}</span>?
           </p>
 
           {isDemotion && hasClass && (
@@ -101,7 +113,7 @@ function RoleChangeModal({ user: target, newRole, hasClass, onConfirm, onCancel 
 
 // ─── Page ─────────────────────────────────────────────────────
 export default function SuperAdminPage() {
-  const { profile, loading: authLoading, logout } = useAuth();
+  const { profile, loading: authLoading, logout, refetchProfile } = useAuth();
   const router = useRouter();
 
   const [tab,        setTab]        = useState<Tab>("overview");
@@ -109,7 +121,9 @@ export default function SuperAdminPage() {
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("all");
   const [stats,      setStats]      = useState<any>(null);
   const [requests,   setRequests]   = useState<AdminRequest[]>([]);
-  const [users,      setUsers]      = useState<any[]>([]);
+  const [users,      setUsers]      = useState<SuperAdminUser[]>([]);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [usersRefreshKey, setUsersRefreshKey] = useState(0);
   const [classes,    setClasses]    = useState<any[]>([]);
   const [loading,    setLoading]    = useState(true);
   const [acting,     setActing]     = useState<string | null>(null);
@@ -119,8 +133,10 @@ export default function SuperAdminPage() {
   const [rejectTarget, setRejectTarget] = useState<AdminRequest | null>(null);
   const [rejectNote,   setRejectNote]   = useState("");
   const [rejectSaving, setRejectSaving] = useState(false);
+  const [premiumTarget, setPremiumTarget] = useState<SuperAdminUser | null>(null);
+  const [premiumExpiresAt, setPremiumExpiresAt] = useState("");
 
-  const [roleModal, setRoleModal] = useState<{ user: any; newRole: string; hasClass: boolean } | null>(null);
+  const [roleModal, setRoleModal] = useState<{ user: SuperAdminUser; newRole: UserRole; hasClass: boolean } | null>(null);
 
   useEffect(() => {
     if (!authLoading && profile && profile.role !== "superadmin") router.replace("/dashboard");
@@ -137,15 +153,24 @@ export default function SuperAdminPage() {
         const res = await apiFetch(`/api/admin-requests?status=${reqFilter}`);
         setRequests(res.ok ? await res.json() : []);
       } else if (tab === "users") {
-        const res = await apiFetch("/api/superadmin/users");
-        setUsers(res.ok ? await res.json() : []);
+        setUsersError(null);
+        try {
+          const res = await apiFetch("/api/superadmin/users");
+          if (!res.ok) throw new Error("User request failed");
+          const data = await res.json();
+          if (!Array.isArray(data)) throw new Error("Invalid user response");
+          setUsers(data);
+        } catch {
+          setUsers([]);
+          setUsersError("Unable to load users. Please try again.");
+        }
       } else if (tab === "classes") {
         const res = await apiFetch("/api/superadmin/classes");
         setClasses(res.ok ? await res.json() : []);
       }
     };
     load().finally(() => setLoading(false));
-  }, [tab, reqFilter, profile]);
+  }, [tab, reqFilter, profile, usersRefreshKey]);
 
   const handleApprove = async (id: string) => {
     setActing(id);
@@ -213,9 +238,61 @@ export default function SuperAdminPage() {
     finally { setActing(null); }
   };
 
-  const requestRoleChange = (u: any, newRole: string) => {
+  const requestRoleChange = (u: SuperAdminUser, newRole: UserRole) => {
     if (newRole === u.role) return;
     setRoleModal({ user: u, newRole, hasClass: !!u.classId });
+  };
+
+  const grantManualPlus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!premiumTarget || !premiumExpiresAt) return toast.error("Choose an expiration date");
+    const expiresAt = new Date(`${premiumExpiresAt}T23:59:59.999`);
+    if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
+      return toast.error("Choose today or a future date");
+    }
+
+    setActing(premiumTarget.uid);
+    try {
+      const res = await apiFetch("/api/superadmin/users", {
+        method: "PATCH",
+        body: JSON.stringify({
+          action: "grant-premium",
+          targetUid: premiumTarget.uid,
+          expiresAt: expiresAt.toISOString(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not grant Plus access");
+      setUsers(prev => prev.map(u => u.uid === premiumTarget.uid ? { ...u, premiumGrant: data.premiumGrant } : u));
+      if (premiumTarget.uid === profile?.uid) await refetchProfile();
+      toast.success(`Plus access granted through ${expiresAt.toLocaleDateString()}`);
+      setPremiumTarget(null);
+      setPremiumExpiresAt("");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not grant Plus access");
+    } finally {
+      setActing(null);
+    }
+  };
+
+  const revokeManualPlus = async (user: SuperAdminUser) => {
+    if (!confirm(`Remove the manual Plus grant for ${user.displayName || user.email}? This will not cancel or change Stripe billing.`)) return;
+    setActing(user.uid);
+    try {
+      const res = await apiFetch("/api/superadmin/users", {
+        method: "PATCH",
+        body: JSON.stringify({ action: "revoke-premium", targetUid: user.uid }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not remove Plus access");
+      setUsers(prev => prev.map(u => u.uid === user.uid ? { ...u, premiumGrant: null } : u));
+      if (user.uid === profile?.uid) await refetchProfile();
+      toast.success("Manual Plus grant removed");
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not remove Plus access");
+    } finally {
+      setActing(null);
+    }
   };
 
   if (authLoading || !profile) return null;
@@ -223,16 +300,23 @@ export default function SuperAdminPage() {
 
   const TABS: { key: Tab; label: string; icon: React.ElementType }[] = [
     { key: "overview", label: "Overview",  icon: Crown       },
-    { key: "requests", label: "Requests",  icon: UserCheck   },
     { key: "users",    label: "Users",     icon: Users       },
     { key: "classes",  label: "Classes",   icon: Building2   },
   ];
 
+  const normalizedSearch = search.trim().toLowerCase();
   const filteredUsers = users.filter(u => {
-    const q = search.toLowerCase();
-    return (!q || u.displayName?.toLowerCase().includes(q) || u.email?.toLowerCase().includes(q))
+    return (!normalizedSearch
+      || u.displayName?.toLowerCase().includes(normalizedSearch)
+      || u.email?.toLowerCase().includes(normalizedSearch)
+      || u.className?.toLowerCase().includes(normalizedSearch)
+      || u.uid.toLowerCase().includes(normalizedSearch))
       && (roleFilter === "all" || u.role === roleFilter);
   });
+  const userCounts = users.reduce<Record<UserRole, number>>((counts, user) => {
+    if (user.role === "student" || user.role === "superadmin") counts[user.role] += 1;
+    return counts;
+  }, { student: 0, superadmin: 0 });
 
   const initials = (str: string) => (str || "?").slice(0, 2).toUpperCase();
 
@@ -244,6 +328,44 @@ export default function SuperAdminPage() {
         <RoleChangeModal
           user={roleModal.user} newRole={roleModal.newRole} hasClass={roleModal.hasClass}
           onConfirm={confirmRoleChange} onCancel={() => setRoleModal(null)} />
+      )}
+
+      {premiumTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
+          <form onSubmit={grantManualPlus} role="dialog" aria-modal="true" aria-labelledby="grant-plus-title"
+            className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="border-b border-[#f5f2ec] px-6 py-5">
+              <h2 id="grant-plus-title" className="text-[15px] font-bold text-slate-900">Grant UniLife Plus</h2>
+              <p className="mt-1 text-[11px] text-slate-400">{premiumTarget.displayName || premiumTarget.email}</p>
+            </div>
+            <div className="space-y-4 px-6 py-5">
+              <div>
+                <label htmlFor="premium-grant-expiry" className="mb-1.5 block text-[11px] font-semibold uppercase tracking-widest text-slate-500">
+                  Access through
+                </label>
+                <input id="premium-grant-expiry" type="date" required min={(() => {
+                  const today = new Date();
+                  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`;
+                })()} value={premiumExpiresAt} onChange={e => setPremiumExpiresAt(e.target.value)}
+                  className={INPUT_CLS} />
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-500">
+                Access lasts until the end of the selected day in your local time. This manual grant does not create, change, or cancel a Stripe payment.
+              </p>
+              <div className="flex gap-2.5">
+                <button type="button" onClick={() => { setPremiumTarget(null); setPremiumExpiresAt(""); }}
+                  disabled={acting === premiumTarget.uid}
+                  className="flex-1 rounded-xl border border-[#e8e4da] py-2.5 text-sm font-semibold text-slate-600 hover:bg-[#f5f2ec] disabled:opacity-50">
+                  Cancel
+                </button>
+                <button type="submit" disabled={acting === premiumTarget.uid}
+                  className="flex-1 rounded-xl bg-gradient-to-r from-[#b98a2e] to-[#a6731d] py-2.5 text-sm font-semibold text-white disabled:opacity-50">
+                  {acting === premiumTarget.uid ? "Saving…" : "Grant access"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
 
       {rejectTarget && (
@@ -290,25 +412,25 @@ export default function SuperAdminPage() {
         </div>
       )}
 
-      <header className="sticky top-0 z-20 border-b border-[#d7b46b] bg-[radial-gradient(circle_at_top_left,_rgba(255,255,255,0.62),_transparent_34%),linear-gradient(135deg,#f8eed8_0%,#f1d28d_24%,#d9ab50_100%)] shadow-[0_12px_30px_rgba(120,90,32,0.12)]">
+      <header className="sticky top-0 z-20 border-b border-[#e8e1d5] bg-[#fffdf8]/95 shadow-sm backdrop-blur">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl flex items-center justify-center border border-[#b98a2e]/30 bg-[#fffaf0]/80 shadow-[inset_0_1px_0_rgba(255,255,255,0.8)]">
+            <div className="w-10 h-10 rounded-xl flex items-center justify-center border border-[#e8dcc5] bg-[#f5efe1]">
               <Crown size={18} className="text-[#8a5d12]" />
             </div>
             <div>
-              <p className="font-bold text-[15px] leading-none text-[#3e2c16]">UniLife</p>
-              <p className="text-[10px] mt-1 font-semibold uppercase tracking-[0.24em] text-[#7a4f12]">Super Admin</p>
+              <p className="font-bold text-[15px] leading-none text-[#30343b]">UniLife</p>
+              <p className="text-[10px] mt-1 font-semibold uppercase tracking-[0.16em] text-[#8b5e1b]">Super Admin</p>
             </div>
           </div>
 
           <div className="flex items-center gap-3 sm:gap-4">
-            <div className="hidden sm:flex items-center gap-2 rounded-full border border-[#9c6b18]/20 bg-[#fffaf0]/55 px-3 py-1.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.55)]">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,0.12)]" />
-              <span className="text-[11px] font-medium text-[#4f3415]">{profile.displayName || profile.email}</span>
+            <div className="hidden sm:flex items-center gap-2 rounded-full border border-[#e8e1d5] bg-white px-3 py-1.5">
+              <div className="w-2 h-2 rounded-full bg-[#87947b]" />
+              <span className="text-[11px] font-medium text-[#575952]">{profile.displayName || profile.email}</span>
             </div>
             <button onClick={() => { logout(); router.push("/auth/login"); }}
-              className="flex items-center gap-1.5 rounded-full border border-[#8e6518]/20 bg-[#fffaf0]/55 px-3 py-1.5 text-[12px] font-medium text-[#4f3415] transition-all hover:bg-[#fffaf0]/70 active:scale-[0.98] shadow-[inset_0_1px_0_rgba(255,255,255,0.55)]">
+              className="flex items-center gap-1.5 rounded-xl border border-[#e8e1d5] bg-white px-3 py-1.5 text-[12px] font-medium text-[#575952] transition-colors hover:bg-[#f5f0e5]">
               <LogOut size={13} /> Sign out
             </button>
           </div>
@@ -316,11 +438,11 @@ export default function SuperAdminPage() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6 sm:px-6 lg:py-8">
-        <section className="mb-6 rounded-[30px] border border-[#e9dec7] bg-[linear-gradient(135deg,rgba(255,255,255,0.95),rgba(249,243,234,0.92))] p-4 sm:p-5 shadow-[0_16px_40px_rgba(67,51,21,0.07)]">
+        <section className="mb-6 rounded-2xl border border-[#e8e1d5] bg-[#fffdf8] p-4 sm:p-5 shadow-sm">
           <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-[0.26em] text-[#b98a2e]">Operations dashboard</p>
-              <h1 className="mt-1 text-3xl sm:text-4xl text-[#30343b] leading-none">Super Admin</h1>
+              <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#8b5e1b]">Operations</p>
+              <h1 className="mt-1 text-3xl sm:text-4xl font-semibold text-[#30343b] leading-none">Super Admin</h1>
             </div>
 
             <div className="flex flex-wrap gap-2">
@@ -334,7 +456,7 @@ export default function SuperAdminPage() {
           </div>
         </section>
 
-        <div className="mb-6 flex w-full flex-wrap gap-2 rounded-[28px] border border-[#ebdcc2] bg-[linear-gradient(135deg,rgba(255,255,255,0.96),rgba(249,243,234,0.95))] p-2 shadow-[0_18px_40px_rgba(94,79,44,0.08)] sm:w-fit">
+        <div className="mb-6 flex w-full flex-wrap gap-2 rounded-2xl border border-[#e8e1d5] bg-[#f5f0e5] p-2 sm:w-fit">
           {TABS.map(({ key, label, icon: Icon }) => {
             const isActive = tab === key;
             const isRequestTab = key === "requests";
@@ -347,10 +469,10 @@ export default function SuperAdminPage() {
                 style={
                   isActive
                     ? {
-                        background: "linear-gradient(135deg, #d9a94b 0%, #b98a2e 38%, #9d731a 100%)",
+                        background: "linear-gradient(135deg, #b98a2e, #a6731d)",
                         color: "#fffaf3",
                         borderColor: "rgba(155, 117, 35, 0.38)",
-                        boxShadow: "0 12px 26px rgba(185,138,46,0.22)",
+                        boxShadow: "0 3px 10px rgba(185,138,46,0.16)",
                       }
                     : {
                         background: "rgba(255,255,255,0.52)",
@@ -396,7 +518,6 @@ export default function SuperAdminPage() {
                   {[
                     { icon: Users,        label: "Total Users",  value: stats.totalUsers,    color: "#b98a2e", bg: "rgba(201,168,76,0.12)" },
                     { icon: GraduationCap, label: "Students",    value: stats.totalStudents, color: "#16a34a", bg: "#f0fdf4" },
-                    { icon: ShieldCheck,  label: "Class Reps", value: stats.totalAdmins,   color: "#b45309", bg: "#fffbeb" },
                     { icon: Building2,    label: "Classes",    value: stats.totalClasses,  color: "#6d28d9", bg: "#f5f3ff" },
                   ].map(({ icon: Icon, label, value, color, bg }) => (
                     <div key={label} className="bg-white rounded-[26px] border border-[#e8e4da] p-4 shadow-[0_12px_26px_rgba(36,28,14,0.04)] transition-transform hover:-translate-y-0.5">
@@ -407,6 +528,114 @@ export default function SuperAdminPage() {
                       <p className="text-[12px] font-semibold text-slate-500">{label}</p>
                     </div>
                   ))}
+                </div>
+
+                {/* Subscription metrics (Plus revenue) */}
+                <div className="bg-white rounded-[28px] border border-[#eadfc1] p-5 shadow-[0_14px_32px_rgba(36,28,14,0.04)] bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)]">
+                  <div className="flex items-center gap-2 mb-4 flex-wrap">
+                    <Crown size={15} className="text-[#a87524]" />
+                    <p className="text-[13px] font-semibold text-slate-800">UniLife Plus</p>
+                    <span className="text-[11px] font-medium text-slate-400 ml-auto">${stats.plusPrice} / month per subscriber</span>
+                  </div>
+
+                  {/* Headline metrics */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+                    <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                      <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">Subscribers</p>
+                      <p className="mt-1.5 text-[26px] font-bold text-slate-800 leading-none">{stats.plusActive}</p>
+                      <p className="text-[11px] text-slate-400 mt-1">{stats.totalUsers > 0 ? `${Math.round((stats.plusActive / stats.totalUsers) * 100)}% of users` : ""}</p>
+                    </div>
+                    <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                      <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">Est. MRR</p>
+                      <p className="mt-1.5 text-[26px] font-bold text-[#a87524] leading-none">${stats.estMonthlyRevenue.toFixed(2)}</p>
+                      <p className="text-[11px] text-slate-400 mt-1">recurring / month</p>
+                    </div>
+                    <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                      <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">Expiring ≤7d</p>
+                      <p className={`mt-1.5 text-[26px] font-bold leading-none ${stats.plusExpiringSoon > 0 ? "text-amber-600" : "text-slate-800"}`}>{stats.plusExpiringSoon}</p>
+                      <p className="text-[11px] text-slate-400 mt-1">renewals coming up</p>
+                    </div>
+                    <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                      <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">Payment failed</p>
+                      <p className={`mt-1.5 text-[26px] font-bold leading-none ${stats.plusFailed > 0 ? "text-red-600" : "text-slate-800"}`}>{stats.plusFailed}</p>
+                      <p className="text-[11px] text-slate-400 mt-1">needs card update</p>
+                    </div>
+                  </div>
+
+                  {/* Status breakdown + churn */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+                    <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                      <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400 mb-2">Status breakdown</p>
+                      {(() => {
+                        const total = Math.max(stats.plusActive + stats.plusCancelled, 1);
+                        const rows = [
+                          { label: "Active", count: stats.plusActive, color: "#16a34a" },
+                          { label: "Cancelled — in grace", count: stats.plusInGrace, color: "#d97706" },
+                          { label: "Cancelled — expired", count: stats.plusLapsed, color: "#94a3b8" },
+                        ];
+                        return (
+                          <div className="space-y-2">
+                            {rows.map(r => (
+                              <div key={r.label}>
+                                <div className="flex justify-between text-[11px] text-slate-500 mb-0.5">
+                                  <span>{r.label}</span><span className="font-semibold">{r.count}</span>
+                                </div>
+                                <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                                  <div className="h-full rounded-full" style={{ width: `${(r.count / total) * 100}%`, background: r.color }} />
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                    <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                      <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400 mb-2">New subscribers (6 mo)</p>
+                      <div className="flex items-end gap-1.5 h-16">
+                        {stats.plusTrend.map((t: { month: string; count: number }) => (
+                          <div key={t.month} className="flex-1 flex flex-col items-center gap-1" title={`${t.month}: ${t.count}`}>
+                            <span className="text-[9px] text-slate-400">{t.count || ""}</span>
+                            <div className="w-full rounded-t-md" style={{
+                              height: `${Math.max((t.count / Math.max(...stats.plusTrend.map((x: { count: number }) => x.count), 1)) * 100, t.count > 0 ? 8 : 3)}%`,
+                              background: t.count > 0 ? "linear-gradient(180deg,#b98a2e,#d9c28c)" : "#f1f5f9",
+                            }} />
+                            <span className="text-[8px] text-slate-400">{t.month.slice(5)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Subscriber list */}
+                  {stats.subscribers?.length > 0 && (
+                    <div>
+                      <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400 mb-2">Subscribers ({stats.subscribers.length})</p>
+                      <div className="max-h-56 overflow-y-auto divide-y divide-[#f5f2ec]">
+                        {stats.subscribers.map((s: { uid: string; displayName: string; email: string; status: string; currentPeriodEnd: string | null; paymentFailed: boolean }) => (
+                          <div key={s.uid} className="flex items-center gap-3 py-2">
+                            <div className="w-7 h-7 rounded-full bg-[#f5efe1] flex items-center justify-center text-[10px] font-bold text-[#8b5e1b] shrink-0">
+                              {s.displayName.split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2)}
+                            </div>
+                            <div className="flex-1 min-w-0">
+                              <p className="text-[12px] font-semibold text-slate-700 truncate">{s.displayName}</p>
+                              <p className="text-[10px] text-slate-400 truncate">{s.email}</p>
+                            </div>
+                              {s.paymentFailed && (
+                               <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full bg-red-100 text-red-600 shrink-0">Failed</span>
+                             )}
+                            <span className={`text-[9px] font-bold uppercase px-1.5 py-0.5 rounded-full shrink-0 ${
+                              s.status === "active" ? "bg-green-100 text-green-700" : "bg-slate-100 text-slate-500"
+                            }`}>{s.status === "active" ? "Active" : "Cancelled"}</span>
+                            {s.currentPeriodEnd && (
+                              <span className="text-[10px] text-slate-400 shrink-0 hidden sm:block">
+                                till {new Date(s.currentPeriodEnd).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
+                              </span>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="bg-white rounded-[28px] border border-[#e8e4da] p-5 shadow-[0_14px_32px_rgba(36,28,14,0.04)]">
@@ -557,26 +786,40 @@ export default function SuperAdminPage() {
         {/* ── USERS ──────────────────────────────────────────── */}
         {tab === "users" && (
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row gap-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+              <div>
+                <h2 className="text-lg font-semibold text-slate-800">User directory</h2>
+                <p className="text-[12px] text-slate-500 mt-1">Search accounts and manage access roles.</p>
+              </div>
+              <button type="button" onClick={() => setUsersRefreshKey(key => key + 1)} disabled={loading}
+                className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#e8e4da] bg-white px-3 py-2 text-[12px] font-semibold text-slate-600 transition-colors hover:bg-[#faf8f4] disabled:cursor-not-allowed disabled:opacity-50">
+                <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+                Refresh users
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {[
+                { role: "all" as RoleFilter, label: "All users", count: users.length, color: "#b98a2e" },
+                { role: "student" as RoleFilter, label: "Students", count: userCounts.student, color: "#16a34a" },
+                { role: "superadmin" as RoleFilter, label: "Super admins", count: userCounts.superadmin, color: "#6d28d9" },
+              ].map(({ role, label, count, color }) => (
+                <button key={role} type="button" onClick={() => setRoleFilter(role)} aria-pressed={roleFilter === role}
+                  className={`rounded-2xl border bg-white p-4 text-left shadow-sm transition-all hover:-translate-y-0.5 hover:shadow-md ${
+                    roleFilter === role ? "border-[#b98a2e] ring-2 ring-[rgba(201,168,76,0.16)]" : "border-[#e8e4da]"
+                  }`}>
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</p>
+                  <p className="mt-2 text-2xl font-bold leading-none" style={{ color }}>{count}</p>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
               <div className="relative flex-1">
                 <Search size={13} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
-                <input type="text" placeholder="Search by name or email…"
+                <input type="search" aria-label="Search users" placeholder="Search name, email, class or user ID…"
                   value={search} onChange={e => setSearch(e.target.value)}
                   className="w-full pl-9 pr-4 py-2.5 rounded-2xl border border-[#e8e4da] bg-white text-[13px] outline-none focus:border-[#b98a2e] focus:ring-2 focus:ring-[rgba(201,168,76,0.18)]" />
-              </div>
-              <div className="flex gap-1 bg-white border border-[#e8e4da] rounded-2xl p-1 shrink-0">
-                {(["all","student","admin","superadmin"] as RoleFilter[]).map(f => {
-                  const labels: Record<RoleFilter, string> = { all: "All", student: "Students", admin: "Class Reps", superadmin: "Super Admin" };
-                  return (
-                    <button key={f} onClick={() => setRoleFilter(f)}
-                      className="px-3 py-1.5 rounded-xl text-[11px] font-semibold transition-all whitespace-nowrap"
-                      style={roleFilter === f
-                        ? { background: "linear-gradient(135deg, #b98a2e, #a6731d)", color: "#fff" }
-                        : { color: "#94a3b8" }}>
-                      {labels[f]}
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
@@ -584,23 +827,53 @@ export default function SuperAdminPage() {
               <div className="space-y-2">
                 {[1,2,3,4].map(i => <div key={i} className="h-14 bg-white rounded-2xl animate-pulse border border-[#e8e4da]" />)}
               </div>
+            ) : usersError ? (
+              <div role="alert" className="rounded-2xl border border-red-100 bg-red-50 px-4 py-5 text-center">
+                <p className="text-sm font-semibold text-red-700">{usersError}</p>
+                <button type="button" onClick={() => setUsersRefreshKey(key => key + 1)}
+                  className="mt-3 rounded-xl border border-red-200 bg-white px-3 py-2 text-[12px] font-semibold text-red-700 hover:bg-red-100">
+                  Try again
+                </button>
+              </div>
+            ) : filteredUsers.length === 0 ? (
+              <div className="rounded-2xl border border-[#e8e4da] bg-white px-4 py-12 text-center">
+                <Users size={22} className="mx-auto text-slate-300" />
+                <p className="mt-3 text-sm font-semibold text-slate-700">
+                  {users.length === 0 ? "No user accounts found" : "No users match your search"}
+                </p>
+                <p className="mt-1 text-[12px] text-slate-500">
+                  {users.length === 0 ? "Refresh the list to check again." : "Try another name, email, class or user ID."}
+                </p>
+                {(search || roleFilter !== "all") && (
+                  <button type="button" onClick={() => { setSearch(""); setRoleFilter("all"); }}
+                    className="mt-3 text-[12px] font-semibold text-[#946b1d] hover:underline">
+                    Clear search and filters
+                  </button>
+                )}
+              </div>
             ) : (
               <>
-                <p className="text-[12px] text-slate-400">{filteredUsers.length} user{filteredUsers.length !== 1 ? "s" : ""}</p>
-                <div className="bg-white rounded-2xl border border-[#e8e4da] overflow-hidden">
-                  <table className="w-full text-sm">
+                <p className="text-[12px] text-slate-500" aria-live="polite">
+                  Showing <span className="font-semibold text-slate-700">{filteredUsers.length}</span> of {users.length} user{users.length !== 1 ? "s" : ""}
+                </p>
+                <div className="overflow-x-auto rounded-2xl border border-[#e8e4da] bg-white">
+                  <table className="w-full min-w-[720px] text-sm">
                     <thead>
                       <tr style={{ background: "#faf8f4" }}>
-                        {["User", "Class", "Joined", "Role", ""].map(h => (
-                          <th key={h} className={`text-left px-4 py-3 text-[10px] font-bold text-slate-400 uppercase tracking-widest ${
-                            h === "Class" ? "hidden lg:table-cell" : h === "Joined" ? "hidden md:table-cell" : ""
-                          }`}>{h}</th>
-                        ))}
+                        <th scope="col" className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-400">User</th>
+                        <th scope="col" className="hidden px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-400 lg:table-cell">Class</th>
+                        <th scope="col" className="hidden px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-400 md:table-cell">Joined</th>
+                        <th scope="col" className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-400">Role</th>
+                        <th scope="col" className="px-4 py-3 text-left text-[10px] font-bold uppercase tracking-widest text-slate-400">Manual Plus</th>
+                        <th scope="col" className="px-4 py-3 text-right text-[10px] font-bold uppercase tracking-widest text-slate-400">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredUsers.map(u => {
                         const rs = ROLE_STYLES[u.role] ?? { bg: "#f5f2ec", color: "#64748b" };
+                        const isCurrentUser = u.uid === profile.uid;
+                        const hasManualGrant = isPremiumGrantActive(u.premiumGrant);
+                        const roleLabel = u.role === "superadmin" ? "Super Admin" : "Student";
                         return (
                           <tr key={u.uid} className="border-t border-[#f8f5f0] hover:bg-[#faf8f4] transition-colors">
                             <td className="px-4 py-3">
@@ -610,7 +883,10 @@ export default function SuperAdminPage() {
                                   {initials(u.displayName || u.email)}
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="text-[13px] font-semibold text-slate-800 truncate">{u.displayName || "—"}</p>
+                                  <p className="flex items-center gap-2 text-[13px] font-semibold text-slate-800">
+                                    <span className="truncate">{u.displayName || "—"}</span>
+                                    {isCurrentUser && <span className="shrink-0 rounded-full bg-[#f5efe1] px-2 py-0.5 text-[9px] font-bold uppercase text-[#8b5e1b]">You</span>}
+                                  </p>
                                   <p className="text-[11px] text-slate-400 truncate">{u.email}</p>
                                 </div>
                               </div>
@@ -624,17 +900,50 @@ export default function SuperAdminPage() {
                             <td className="px-4 py-3">
                               <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full capitalize"
                                 style={{ background: rs.bg, color: rs.color }}>
-                                {u.role === "admin" ? "Class Rep" : u.role}
+                                {roleLabel}
                               </span>
                             </td>
+                            <td className="px-4 py-3">
+                              {hasManualGrant ? (
+                                <span className="text-[11px] font-semibold text-green-700">
+                                  Granted through {new Date(u.premiumGrant!.expiresAt).toLocaleDateString()}
+                                </span>
+                              ) : u.premiumGrant ? (
+                                <span className="text-[11px] font-medium text-slate-400">
+                                  Expired {new Date(u.premiumGrant.expiresAt).toLocaleDateString()}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">Not granted</span>
+                              )}
+                            </td>
                             <td className="px-4 py-3 text-right">
-                              <select value={u.role} disabled={acting === u.uid}
-                                onChange={e => requestRoleChange(u, e.target.value)}
-                                className="text-[12px] border border-[#e8e4da] rounded-xl px-2.5 py-1.5 bg-white text-slate-600 outline-none cursor-pointer hover:border-[#b98a2e] transition-colors disabled:opacity-50">
-                                <option value="student">Student</option>
-                                <option value="admin">Class Rep</option>
-                                <option value="superadmin">Super Admin</option>
-                              </select>
+                              <div className="flex items-center justify-end gap-2">
+                                <select aria-label={`Change role for ${u.displayName || u.email || "user"}`}
+                                  title={isCurrentUser ? "Your own role cannot be changed here" : undefined}
+                                  value={u.role} disabled={isCurrentUser || acting === u.uid}
+                                  onChange={e => {
+                                    const nextRole = e.target.value;
+                                    if (nextRole === "student" || nextRole === "superadmin") {
+                                      requestRoleChange(u, nextRole);
+                                    }
+                                  }}
+                                  className="max-w-[130px] text-[12px] border border-[#e8e4da] rounded-xl px-2.5 py-1.5 bg-white text-slate-600 outline-none cursor-pointer hover:border-[#b98a2e] transition-colors disabled:cursor-not-allowed disabled:opacity-50">
+                                  <option value="student">Student</option>
+                                  <option value="superadmin">Super Admin</option>
+                                </select>
+                                {hasManualGrant ? (
+                                  <button type="button" onClick={() => revokeManualPlus(u)} disabled={acting === u.uid}
+                                    className="rounded-xl border border-red-200 px-2.5 py-1.5 text-[11px] font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:opacity-50">
+                                    Remove
+                                  </button>
+                                ) : (
+                                  <button type="button" onClick={() => { setPremiumTarget(u); setPremiumExpiresAt(""); }}
+                                    disabled={acting === u.uid}
+                                    className="rounded-xl border border-[#e8dcc5] bg-[#fffaf0] px-2.5 py-1.5 text-[11px] font-semibold text-[#8b5e1b] transition-colors hover:bg-[#f5efe1] disabled:opacity-50">
+                                    Grant Plus
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                         );

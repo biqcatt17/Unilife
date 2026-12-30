@@ -14,16 +14,20 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     if (!classSnap.exists) return badRequest("Class not found");
 
     // Clear classId from all members and the admin
+    // Block new joins before processing large classes in bounded batches.
+    await classSnap.ref.update({ status: "deleting" });
     const members = await adminDb.collection("users").where("classId", "==", id).get();
-    const batch = adminDb.batch();
-    members.docs.forEach(d => batch.update(d.ref, { classId: null }));
-    batch.delete(adminDb.collection("classes").doc(id));
-    await batch.commit();
+    for (let offset = 0; offset < members.docs.length; offset += 400) {
+      const batch = adminDb.batch();
+      members.docs.slice(offset, offset + 400).forEach(doc => batch.update(doc.ref, { classId: null }));
+      await batch.commit();
+    }
+    await classSnap.ref.delete();
 
     return NextResponse.json({ success: true });
-  } catch (e: any) {
-    if (e.message === "Unauthorized") return unauthorized();
-    if (e.message === "Forbidden")    return forbidden();
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message === "Unauthorized") return unauthorized();
+    if (error instanceof Error && error.message === "Forbidden")    return forbidden();
     return serverError();
   }
 }

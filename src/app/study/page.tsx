@@ -1,16 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback } from "react";
+import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
+import { isPlusActive } from "@/lib/subscription";
 import DashboardLayout from "@/components/layout/DashboardLayout";
+import { DeckSkeleton } from "@/components/ui/Skeleton";
 import {
-  getUserStudyLogs, createStudyLog, deleteStudyLog, getUserCourses,
+  createStudyLog, deleteStudyLog,
   getFocusNotes, saveFocusNote, updateFocusNote, deleteFocusNote,
+  getFlashcardDecks, deleteFlashcardDeck,
 } from "@/lib/firestore";
-import { StudyLog, Course, FocusNote } from "@/types";
+import { getStudentDashboardSnapshot } from "@/lib/student-data";
+import { StudyLog, Course, FocusNote, FlashcardDeck } from "@/types";
 import {
   BookOpen, Plus, X, Trash2, Clock, Flame, Calendar,
-  FileText, Pencil, Save, Search, TrendingUp, BarChart2,
+  FileText, Pencil, Save, Search, TrendingUp, BarChart2, Sparkles, Crown,
+  Layers, ChevronLeft, ChevronRight, RefreshCw,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import {
@@ -171,35 +177,50 @@ function NoteModal({
 
 // ─── Page ─────────────────────────────────────────────────────
 export default function StudyPage() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const [logs,        setLogs]        = useState<StudyLog[]>([]);
   const [notes,       setNotes]       = useState<FocusNote[]>([]);
   const [courses,     setCourses]     = useState<Course[]>([]);
   const [loading,     setLoading]     = useState(true);
   const [saving,      setSaving]      = useState(false);
-  const [tab,         setTab]         = useState<"sessions" | "notes">("sessions");
+  const [tab,         setTab]         = useState<"sessions" | "notes" | "decks">("sessions");
   const [showSession, setShowSession] = useState(false);
   const [showNote,    setShowNote]    = useState(false);
   const [editNote,    setEditNote]    = useState<FocusNote | null>(null);
   const [noteSearch,  setNoteSearch]  = useState("");
   const [noteCourse,  setNoteCourse]  = useState("all");
+  const [decks,       setDecks]       = useState<FlashcardDeck[]>([]);
+  const [decksLoading, setDecksLoading] = useState(true); // assume loading until first fetch resolves
+  const [openDeck,    setOpenDeck]    = useState<FlashcardDeck | null>(null);
+  const [deckIndex,   setDeckIndex]   = useState(0);
+  const [deckFlip,    setDeckFlip]    = useState(false);
   const [weekDates]                   = useState(getWeekDates());
   const [form, setForm] = useState({ courseId: "", date: TODAY, hours: "", note: "" });
 
   const load = async () => {
     if (!user) return;
     try {
-      const [l, c, n] = await Promise.all([
-        getUserStudyLogs(user.uid),
-        getUserCourses(user.uid),
+      const [snapshot, n] = await Promise.all([
+        getStudentDashboardSnapshot(user.uid, profile?.classId),
         getFocusNotes(user.uid),
       ]);
-      setLogs(l); setCourses(c); setNotes(n);
+      setLogs(snapshot.studyLogs);
+      setCourses(snapshot.courses);
+      setNotes(n);
     } catch (err) { console.error(err); }
     finally { setLoading(false); }
   };
 
-  useEffect(() => { load(); }, [user]);
+  useEffect(() => { load(); }, [user, profile?.classId]);
+
+  // Plus: load flashcard decks
+  const isPlus = isPlusActive(profile?.subscription, profile?.premiumGrant);
+  const loadDecks = useCallback(async () => {
+    if (!user || !isPlus) return;
+    try { setDecks(await getFlashcardDecks(user.uid)); } catch { /* silent */ }
+    finally { setDecksLoading(false); }
+  }, [user, isPlus]);
+  useEffect(() => { loadDecks(); }, [loadDecks]);
 
   const handleCreateSession = async (e: React.SyntheticEvent) => {
     e.preventDefault();
@@ -251,6 +272,26 @@ export default function StudyPage() {
   const weekHours  = logs.filter(l => weekDates.includes(l.date)).reduce((s, l) => s + l.hours, 0);
   const todayHours = logs.filter(l => l.date === TODAY).reduce((s, l) => s + l.hours, 0);
   const streak     = calcStreak(logs);
+
+  // ── Plus: 8-week consistency heatmap ───────────────────
+  const heatWeeks = (() => {
+    if (!isPlus) return null;
+    const hoursByDate = new Map<string, number>();
+    for (const l of logs) hoursByDate.set(l.date, (hoursByDate.get(l.date) ?? 0) + l.hours);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    // Start 8 weeks ago on Monday
+    const start = new Date(today);
+    start.setDate(start.getDate() - 55 - ((start.getDay() + 6) % 7));
+    return Array.from({ length: 8 }, (_, week) =>
+      Array.from({ length: 7 }, (_, day) => {
+        const d = new Date(start); d.setDate(start.getDate() + week * 7 + day);
+        const key = d.toISOString().split("T")[0];
+        const h = hoursByDate.get(key) ?? 0;
+        return { key, hours: h, future: d > today };
+      })
+    );
+  })();
+  const heatColor = (h: number) => h === 0 ? "#f1f5f9" : h < 1 ? "#fdf0d5" : h < 2 ? "#f3d597" : h < 4 ? "#d9a94e" : "#a87524";
 
   const weekData = weekDates.map((date, i) => ({
     day:   DAYS_LABEL[i],
@@ -310,11 +351,47 @@ export default function StudyPage() {
         <StatCard icon={FileText}  label="Notes"         value={notes.length}                 color="#16a34a" bg="#f0fdf4" sub={`${logs.length} sessions logged`} />
       </div>
 
+      {/* ── Plus: consistency heatmap ─────────────────────── */}
+      {heatWeeks && (
+        <div className="bg-white rounded-2xl p-5 border border-[#eadfc1] mb-5 card-lift bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)]">
+          <div className="flex items-center gap-2 mb-4">
+            <Sparkles size={14} className="text-[#a87524]" />
+            <h2 className="text-[13px] font-semibold text-slate-800">8-Week Consistency</h2>
+            <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[#a87524] text-white">Plus</span>
+          </div>
+          <div className="flex gap-[3px] overflow-x-auto pb-1">
+            {heatWeeks.map((week, wi) => (
+              <div key={wi} className="flex flex-col gap-[3px]">
+                {week.map((cell) => (
+                  <div key={cell.key}
+                    title={cell.future ? "" : `${cell.key}: ${cell.hours.toFixed(1)}h`}
+                    className="w-3 h-3 rounded-[3px] shrink-0"
+                    style={{ background: cell.future ? "transparent" : heatColor(cell.hours), border: cell.future ? "1px dashed #e2e8f0" : "none" }} />
+                ))}
+              </div>
+            ))}
+          </div>
+          <div className="flex items-center gap-2 mt-3">
+            <span className="text-[10px] text-slate-400">Less</span>
+            {[0, 0.5, 1.5, 3, 5].map(h => <div key={h} className="w-3 h-3 rounded-[3px]" style={{ background: heatColor(h) }} />)}
+            <span className="text-[10px] text-slate-400">More</span>
+          </div>
+        </div>
+      )}
+      {!isPlus && (
+        <Link href="/premium" className="flex items-center gap-3 px-4 py-3 rounded-2xl border border-dashed border-[#d9c28c] bg-[#fffdf8] hover:bg-[#fffaf0] transition-colors mb-5">
+          <Crown size={15} className="text-[#a87524] shrink-0" />
+          <p className="text-[13px] text-slate-600 flex-1">See an 8-week consistency heatmap of your study sessions.</p>
+          <span className="text-[12px] font-semibold text-[#8b5e1b] shrink-0">Upgrade</span>
+        </Link>
+      )}
+
       {/* ── Tabs ───────────────────────────────────────────── */}
       <div className="flex gap-1 mb-5 p-1 rounded-xl w-fit" style={{ background: "#ece8e1" }}>
         {([
           { key: "sessions", icon: BarChart2, label: "Sessions" },
           { key: "notes",    icon: FileText,  label: "Notes"    },
+          { key: "decks",    icon: Sparkles,  label: isPlus ? "Decks" : "Decks 👑" },
         ] as const).map(({ key, icon: Icon, label }) => (
           <button key={key} onClick={() => setTab(key)}
             className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] font-semibold transition-all"
@@ -554,6 +631,97 @@ export default function StudyPage() {
             </div>
           )}
         </>
+      )}
+
+      {/* ── DECKS TAB (Plus) ───────────────────────────────── */}
+      {tab === "decks" && (
+        isPlus ? (
+          decksLoading ? (
+            <DeckSkeleton />
+          ) : decks.length === 0 ? (
+            <div className="flex flex-col items-center justify-center py-20 text-center">
+              <div className="w-16 h-16 rounded-2xl flex items-center justify-center mb-4"
+                style={{ background: "linear-gradient(135deg, #b98a2e, #a6731d)" }}>
+                <Layers size={28} className="text-white/70" />
+              </div>
+              <p className="font-semibold text-slate-600">No decks yet</p>
+              <p className="text-sm text-slate-400 mt-1 max-w-xs">
+                Open any note in the Notes tab, tap <span className="font-semibold text-[#8b5e1b]">Flashcards</span>, then <span className="font-semibold text-[#8b5e1b]">Save deck</span> to keep your AI-generated cards here.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {decks.map(deck => {
+                const course = getCourse(deck.courseId ?? "");
+                return (
+                  <div key={deck.id} className="bg-white rounded-2xl border border-[#eadfc1] p-5 card-lift group bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)]">
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <h3 className="font-semibold text-slate-900 leading-snug line-clamp-2 flex-1">{deck.title}</h3>
+                      <button onClick={async () => { if (confirm("Delete this deck?")) { try { await deleteFlashcardDeck(deck.id); toast.success("Deck deleted"); loadDecks(); } catch { toast.error("Failed to delete"); } } }}
+                        className="w-7 h-7 rounded-lg flex items-center justify-center transition-colors hover:bg-red-50 shrink-0">
+                        <Trash2 size={12} className="text-slate-300 group-hover:text-red-400" />
+                      </button>
+                    </div>
+                    <p className="text-[12px] text-slate-400">{deck.cards.length} card{deck.cards.length !== 1 ? "s" : ""} · AI generated</p>
+                    <div className="flex items-center justify-between mt-4 pt-3 border-t border-[#f5efe1]">
+                      {course ? (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg" style={{ background: "rgba(201,168,76,0.12)", color: "#b98a2e" }}>{course.code}</span>
+                      ) : <span />}
+                      <button onClick={() => { setOpenDeck(deck); setDeckIndex(0); setDeckFlip(false); }}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-semibold text-white transition hover:brightness-110"
+                        style={{ background: "linear-gradient(135deg,#b98a2e,#a6731d)" }}>
+                        <Sparkles size={12} /> Study
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : (
+          <div className="flex flex-col items-center justify-center py-20 text-center">
+            <div className="w-16 h-16 rounded-2xl bg-[#f5efe1] flex items-center justify-center mb-4">
+              <Crown size={28} className="text-[#a87524]" />
+            </div>
+            <p className="font-semibold text-slate-600">Flashcard decks are a Plus feature</p>
+            <p className="text-sm text-slate-400 mt-1 max-w-xs">Save AI-generated flashcards from your notes and revisit them anytime.</p>
+            <Link href="/premium" className="mt-5 flex items-center gap-2 px-5 py-2.5 rounded-2xl text-white text-sm font-semibold transition-all hover:brightness-110 active:scale-[0.97]"
+              style={{ background: "linear-gradient(135deg, #b98a2e, #a6731d)" }}>
+              <Crown size={15} /> Upgrade to Plus
+            </Link>
+          </div>
+        )
+      )}
+
+      {/* ── Deck viewer modal ──────────────────────────────── */}
+      {openDeck && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => setOpenDeck(null)}>
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl relative" onClick={e => e.stopPropagation()}>
+            <button onClick={() => setOpenDeck(null)} className="absolute right-4 top-4 w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-400"><X size={15} /></button>
+            <div className="flex items-center gap-2 mb-1">
+              <Sparkles size={14} className="text-[#a87524]" />
+              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#8b5e1b]">Saved Deck · Plus</p>
+            </div>
+            <h3 className="text-lg font-bold text-slate-900 truncate mb-4">{openDeck.title}</h3>
+            <p className="text-[11px] text-slate-400 mb-3">Card {deckIndex + 1} of {openDeck.cards.length} · tap to flip</p>
+            <button onClick={() => setDeckFlip(f => !f)}
+              className="w-full min-h-[180px] rounded-2xl border border-[#eadfc1] p-6 text-left transition-all hover:border-[#d9c28c]"
+              style={{ background: deckFlip ? "linear-gradient(135deg,#fffaf0,#fdf6e6)" : "#faf8f3" }}>
+              {deckFlip ? (
+                <p className="text-[14px] text-slate-700 leading-relaxed">{openDeck.cards[deckIndex].answer}</p>
+              ) : (
+                <p className="text-[16px] font-semibold text-slate-800 leading-snug">{openDeck.cards[deckIndex].question}</p>
+              )}
+              <p className="text-[10px] uppercase tracking-widest text-slate-400 mt-4">{deckFlip ? "Answer" : "Question — tap to reveal"}</p>
+            </button>
+            <div className="flex items-center justify-between mt-4">
+              <button onClick={() => { setDeckFlip(false); setDeckIndex(i => Math.max(0, i - 1)); }} disabled={deckIndex === 0} className="flex items-center gap-1 px-3 py-2 rounded-xl text-[12px] font-semibold border border-[#e8e4da] text-slate-600 hover:bg-slate-50 disabled:opacity-40"><ChevronLeft size={13} /> Prev</button>
+              <button onClick={() => { const next = [...openDeck.cards]; for (let i = next.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [next[i], next[j]] = [next[j], next[i]]; } const shuffled = { ...openDeck, cards: next }; setOpenDeck(shuffled); setDeckIndex(0); setDeckFlip(false); }}
+                className="text-[11px] text-slate-400 hover:text-[#8b5e1b] flex items-center gap-1"><RefreshCw size={11} /> Shuffle</button>
+              <button onClick={() => { setDeckFlip(false); setDeckIndex(i => Math.min(openDeck.cards.length - 1, i + 1)); }} disabled={deckIndex === openDeck.cards.length - 1} className="flex items-center gap-1 px-3 py-2 rounded-xl text-[12px] font-semibold text-white disabled:opacity-40" style={{ background: "linear-gradient(135deg,#b98a2e,#a6731d)" }}>Next <ChevronRight size={13} /></button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* ── Log Session Modal ──────────────────────────────── */}

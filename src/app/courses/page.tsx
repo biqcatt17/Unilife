@@ -4,8 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import { getUserCourses, createCourse, updateCourse, deleteCourse } from "@/lib/firestore";
+import { isPlusActive } from "@/lib/subscription";
 import { Course } from "@/types";
-import { BookOpen, Plus, X, Pencil, Trash2, Clock, MapPin, User, ChevronLeft, ChevronRight } from "lucide-react";
+import { BookOpen, Plus, X, Pencil, Trash2, Clock, MapPin, User, ChevronLeft, ChevronRight, Sparkles } from "lucide-react";
 import toast from "react-hot-toast";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
@@ -259,12 +260,26 @@ function getNextClass(courses: Course[], now: Date) {
   return upcoming?.course ?? null;
 }
 
-function ScheduleOverview({ courses, now }: { courses: Course[]; now: Date }) {
+function ScheduleOverview({ courses, now, isPlus }: { courses: Course[]; now: Date; isPlus: boolean }) {
   const todayShort = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][now.getDay()];
   const todayCourses = courses.filter(c => c.days?.includes(todayShort));
   const nextClass = getNextClass(courses, now);
   const totalMinutes = courses.reduce((sum, c) => sum + Math.max(0, timeToMin(c.endTime) - timeToMin(c.startTime)), 0);
   const totalHours = Math.round((totalMinutes / 60) * 10) / 10;
+
+  // ── Plus: workload balance — hours per weekday + heaviest day ──
+  const workload = (() => {
+    if (!isPlus) return null;
+    const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const perDay = days.map(day => ({
+      day,
+      hours: Math.round(courses.filter(c => c.days?.includes(day))
+        .reduce((sum, c) => sum + Math.max(0, timeToMin(c.endTime) - timeToMin(c.startTime)), 0) / 60 * 10) / 10,
+    }));
+    const heaviest = perDay.reduce((a, b) => a.hours >= b.hours ? a : b);
+    const overloaded = perDay.filter(d => d.hours >= 6).length;
+    return { perDay, heaviest, overloaded, maxHours: Math.max(...perDay.map(d => d.hours), 1) };
+  })();
 
   const cards = [
     {
@@ -288,18 +303,47 @@ function ScheduleOverview({ courses, now }: { courses: Course[]; now: Date }) {
   ];
 
   return (
-    <div className="grid gap-3 md:grid-cols-3 mb-4">
-      {cards.map(card => (
-        <div key={card.label} className="rounded-2xl border border-[#e8e2d6] bg-gradient-to-br from-white to-[#faf7f1] p-3.5 shadow-sm">
-          <div className="flex items-center justify-between gap-2 mb-2">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">{card.label}</span>
-            <span className={`h-2.5 w-2.5 rounded-full ${card.accent === "amber" ? "bg-amber-400" : card.accent === "blue" ? "bg-blue-400" : "bg-emerald-400"}`} />
+    <>
+      <div className="grid gap-3 md:grid-cols-3 mb-4">
+        {cards.map(card => (
+          <div key={card.label} className="rounded-2xl border border-[#e8e2d6] bg-gradient-to-br from-white to-[#faf7f1] p-3.5 shadow-sm">
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-400">{card.label}</span>
+              <span className={`h-2.5 w-2.5 rounded-full ${card.accent === "amber" ? "bg-amber-400" : card.accent === "blue" ? "bg-blue-400" : "bg-emerald-400"}`} />
+            </div>
+            <div className="text-lg font-bold text-slate-800 leading-tight">{card.value}</div>
+            <div className="mt-1 text-xs text-slate-500 line-clamp-2">{card.detail}</div>
           </div>
-          <div className="text-lg font-bold text-slate-800 leading-tight">{card.value}</div>
-          <div className="mt-1 text-xs text-slate-500 line-clamp-2">{card.detail}</div>
+        ))}
+      </div>
+
+      {workload && (
+        <div className="rounded-2xl border border-[#eadfc1] bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)] p-4 mb-4 shadow-sm">
+          <div className="flex items-center gap-2 mb-3">
+            <Sparkles size={13} className="text-[#a87524]" />
+            <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-500">Workload Balance</span>
+            <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[#a87524] text-white">Plus</span>
+          </div>
+          <div className="flex items-end gap-2 h-20">
+            {workload.perDay.map(({ day, hours }) => (
+              <div key={day} className="flex-1 flex flex-col items-center gap-1">
+                <span className="text-[9px] text-slate-400">{hours > 0 ? `${hours}h` : ""}</span>
+                <div className="w-full rounded-t-md transition-all"
+                  style={{
+                    height: `${Math.max((hours / workload!.maxHours) * 100, hours > 0 ? 8 : 3)}%`,
+                    background: hours >= 6 ? "#dc2626" : hours > 0 ? "linear-gradient(180deg,#b98a2e,#d9c28c)" : "#f1f5f9",
+                  }} />
+                <span className="text-[9px] font-medium text-slate-400">{day}</span>
+              </div>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-500 mt-2">
+            Heaviest day: <span className="font-semibold text-slate-700">{workload.heaviest.day} ({workload.heaviest.hours}h)</span>
+            {workload.overloaded > 0 && <span className="text-red-600"> · {workload.overloaded} day{workload.overloaded === 1 ? "" : "s"} at 6h or more</span>}
+          </p>
         </div>
-      ))}
-    </div>
+      )}
+    </>
   );
 }
 
@@ -417,6 +461,7 @@ function CourseModal({ initial, onClose, onSave, saving }: {
 // ─── Page ────────────────────────────────────────────────────
 export default function SchedulePage() {
   const { user, profile } = useAuth();
+  const isPlus = isPlusActive(profile?.subscription, profile?.premiumGrant);
   const [courses,  setCourses]  = useState<Course[]>([]);
   const [loading,  setLoading]  = useState(true);
   const [saving,   setSaving]   = useState(false);
@@ -494,7 +539,7 @@ export default function SchedulePage() {
         </div>
       ) : (
         <>
-          <ScheduleOverview courses={courses} now={now} />
+          <ScheduleOverview courses={courses} now={now} isPlus={isPlus} />
           <TodayStrip courses={courses} now={now} />
           <WeeklyTimetable courses={courses} now={now} onEdit={openEdit} onDelete={handleDelete} />
         </>

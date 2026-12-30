@@ -2,7 +2,7 @@
 
 import { useEffect } from "react";
 import { getMessaging, getToken, isSupported } from "firebase/messaging";
-import { doc, updateDoc, arrayUnion } from "firebase/firestore";
+import { doc, updateDoc, arrayUnion, getDoc } from "firebase/firestore";
 import app, { db } from "@/lib/firebase";
 
 const VAPID_KEY = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY;
@@ -15,6 +15,9 @@ export function useFCM(userId: string | undefined) {
       try {
         const supported = await isSupported();
         if (!supported) return;
+
+        const profile = await getDoc(doc(db, "users", userId));
+        if (profile.data()?.notificationsEnabled === false) return;
 
         // Register the service worker
         const reg = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
@@ -36,7 +39,7 @@ export function useFCM(userId: string | undefined) {
           fcmTokens: arrayUnion(token),
         });
       } catch (err) {
-        console.error("FCM setup failed:", err);
+        console.error("FCM setup failed");
       }
     })();
   }, [userId]);

@@ -1,7 +1,8 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
-import { verifyAuth, unauthorized, serverError } from "@/lib/api-auth";
+import { verifyAuth, unauthorized, badRequest, serverError, toErrorResponse } from "@/lib/api-auth";
+import { hasOnlyKeys, isDateOnly, isRecord, isShortString } from "@/lib/request-validation";
 
 export async function GET(req: NextRequest) {
   try {
@@ -11,8 +12,8 @@ export async function GET(req: NextRequest) {
       .map(d => ({ id: d.id, ...d.data() }))
       .sort((a: any, b: any) => b.date.localeCompare(a.date));
     return NextResponse.json(data);
-  } catch {
-    return unauthorized();
+  } catch (error) {
+    return toErrorResponse(error);
   }
 }
 
@@ -20,6 +21,9 @@ export async function POST(req: NextRequest) {
   try {
     const uid  = await verifyAuth(req);
     const body = await req.json();
+    if (!isRecord(body) || !hasOnlyKeys(body, ["title", "content", "date"])) return badRequest("Unsupported note fields");
+    if (!isShortString(body.title, 160) || typeof body.content !== "string" || body.content.length > 50000 || !isDateOnly(body.date))
+      return badRequest("title, content (up to 50000 characters), and a valid date are required");
     const now  = new Date().toISOString();
     const ref  = await adminDb.collection("focusNotes").add({
       ...body,

@@ -8,7 +8,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     const { id } = await params;
     const uid = await verifyAuth(req);
     const userSnap = await adminDb.collection("users").doc(uid).get();
-    if (userSnap.data()?.role !== "admin") return forbidden("Only admins can delete announcements");
+    if (userSnap.data()?.role !== "superadmin") return forbidden("Only admins can delete announcements");
     await adminDb.collection("announcements").doc(id).delete();
     return NextResponse.json({ success: true });
   } catch (e: any) {

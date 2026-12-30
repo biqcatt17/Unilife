@@ -2,6 +2,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { adminDb } from "@/lib/firebase-admin";
 import { verifyAuth, unauthorized, forbidden, notFound, serverError } from "@/lib/api-auth";
+import { hasOnlyKeys, isDateOnly, isRecord, isShortString } from "@/lib/request-validation";
 
 export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -11,7 +12,10 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     if (!snap.exists) return notFound();
     if (snap.data()?.userId !== uid) return forbidden();
     const body = await req.json();
-    delete body.userId; delete body.id; delete body.createdAt;
+    if (!isRecord(body) || !hasOnlyKeys(body, ["title", "content", "date"])) return NextResponse.json({ error: "Unsupported note fields" }, { status: 400 });
+    if (body.title != null && !isShortString(body.title, 160)) return NextResponse.json({ error: "Invalid title" }, { status: 400 });
+    if (body.content != null && (typeof body.content !== "string" || body.content.length > 50000)) return NextResponse.json({ error: "Invalid content" }, { status: 400 });
+    if (body.date != null && !isDateOnly(body.date)) return NextResponse.json({ error: "Invalid date" }, { status: 400 });
     await adminDb.collection("focusNotes").doc(id).update({
       ...body,
       updatedAt: new Date().toISOString(),

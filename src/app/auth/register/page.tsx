@@ -1,47 +1,16 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { createUserWithEmailAndPassword, updateProfile } from "firebase/auth";
 import { auth } from "@/lib/firebase";
-import { createUserProfile } from "@/lib/firestore";
+import { getUserProfile } from "@/lib/firestore";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import toast from "react-hot-toast";
-import {
-  GraduationCap, User, Users, Shield,
-  ArrowLeft, ArrowRight, CheckCircle,
-  Eye, EyeOff,
-} from "lucide-react";
+import { GraduationCap, ArrowLeft, ArrowRight, CheckCircle, Eye, EyeOff } from "lucide-react";
+import AuthBrandPanel from "@/components/auth/AuthBrandPanel";
 
-type Mode = "solo" | "class" | "rep";
-
-const STEPS = ["Your Info", "Password", "Choose Path"];
-
-// ── Islamic geometric SVG tile ────────────────────────────────
-function GeoBg() {
-  return (
-    <svg
-      className="absolute inset-0 w-full h-full pointer-events-none"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      <defs>
-        <pattern id="geo-reg" x="0" y="0" width="72" height="72" patternUnits="userSpaceOnUse">
-          <rect x="4" y="4" width="64" height="64" fill="none"
-            stroke="rgba(210,175,90,0.13)" strokeWidth="0.8" />
-          <rect x="4" y="4" width="64" height="64" fill="none"
-            stroke="rgba(210,175,90,0.10)" strokeWidth="0.6"
-            transform="rotate(45 36 36)" />
-          <rect x="18" y="18" width="36" height="36" fill="none"
-            stroke="rgba(210,175,90,0.10)" strokeWidth="0.6" />
-          <rect x="18" y="18" width="36" height="36" fill="none"
-            stroke="rgba(210,175,90,0.08)" strokeWidth="0.5"
-            transform="rotate(45 36 36)" />
-        </pattern>
-      </defs>
-      <rect width="100%" height="100%" fill="url(#geo-reg)" />
-    </svg>
-  );
-}
+const STEPS = ["Your Info", "Password"];
 
 const GOOGLE_SVG = (
   <svg className="w-[18px] h-[18px] shrink-0" viewBox="0 0 24 24">
@@ -67,7 +36,7 @@ function Field({
         <input
           type={type} placeholder={placeholder} value={value} autoFocus={autoFocus}
           onChange={e => onChange(e.target.value)}
-          className="w-full px-4 py-3 rounded-2xl border border-slate-200 bg-white text-sm text-slate-800 outline-none transition-all placeholder:text-slate-300 focus:border-[#b98a2e] focus:ring-2 focus:ring-[rgba(201,168,76,0.12)]"
+          className="paper-input w-full px-4 py-3 text-sm text-slate-800 placeholder:text-slate-300"
           style={{ paddingRight: suffix ? "2.75rem" : undefined }}
         />
         {suffix && (
@@ -82,18 +51,40 @@ export default function RegisterPage() {
   const router = useRouter();
 
   const [step,     setStep]     = useState(0);
+  const [googleSetup, setGoogleSetup] = useState(false);
+  const [resumeSetup, setResumeSetup] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const [loading,  setLoading]  = useState(false);
   const [gLoading, setGLoading] = useState(false);
   const [showPw,   setShowPw]   = useState(false);
   const [showCPw,  setShowCPw]  = useState(false);
-  const [mode,     setMode]     = useState<Mode>("solo");
-  const [joinCode, setJoinCode] = useState("");
-  const [repForm,  setRepForm]  = useState({ className: "", major: "", reason: "" });
   const [form, setForm] = useState({
-    displayName: "", email: "", password: "", confirm: "",
-    studentId: `STU-${Math.floor(100000 + Math.random() * 900000)}`,
-    phone: "",
+    firstName: "", lastName: "", email: "", password: "", confirm: "",
+    username: "",
+    university: "", major: "",
   });
+  const setupOnly = googleSetup || resumeSetup;
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const isGoogleSetup = params.get("provider") === "google";
+    const isResumeSetup = params.get("resume") === "1";
+    if (!isGoogleSetup && !isResumeSetup) return;
+    const signedInUser = auth.currentUser;
+    if (!signedInUser) return;
+    const timer = window.setTimeout(() => {
+      setGoogleSetup(isGoogleSetup);
+      setResumeSetup(isResumeSetup);
+      setForm(previous => ({
+        ...previous,
+        firstName: signedInUser.displayName?.trim().split(/\s+/)[0] || "",
+        lastName: signedInUser.displayName?.trim().split(/\s+/).slice(1).join(" ") || "",
+        email: signedInUser.email || "",
+        username: (signedInUser.email?.split("@")[0] || "student").replace(/[^a-zA-Z0-9._-]/g, "").toLowerCase() || "student",
+      }));
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   const set = (k: string) => (v: string) => setForm(p => ({ ...p, [k]: v }));
 
@@ -106,22 +97,21 @@ export default function RegisterPage() {
 
   const validate = () => {
     if (step === 0) {
-      if (!form.displayName.trim())         { toast.error("Full name is required"); return false; }
-      if (!form.email.trim())               { toast.error("Email is required"); return false; }
-      if (!/\S+@\S+\.\S+/.test(form.email)) { toast.error("Enter a valid email"); return false; }
+      if (!form.firstName.trim() || !form.lastName.trim()) { toast.error("First and last name are required"); return false; }
+      if (!form.username.trim())            { toast.error("Username is required"); return false; }
+      if (!/^[a-zA-Z0-9._-]{3,20}$/.test(form.username.trim().replace(/^@/, ""))) {
+        toast.error("Username must be 3–20 characters using letters, numbers, dots, underscores, or hyphens");
+        return false;
+      }
+      if (!googleSetup && !resumeSetup && !form.email.trim()) { toast.error("Email is required"); return false; }
+      if (!googleSetup && !resumeSetup && !/\S+@\S+\.\S+/.test(form.email)) { toast.error("Enter a valid email"); return false; }
+      if (form.major.trim().length > 120) { toast.error("Major must be 120 characters or fewer"); return false; }
+      if (!termsAccepted) { toast.error("Please agree to the Terms of Service to continue"); return false; }
     }
-    if (step === 1) {
+    if (!googleSetup && !resumeSetup && step === 1) {
       if (!form.password)                   { toast.error("Password is required"); return false; }
       if (form.password.length < 6)         { toast.error("Password must be at least 6 characters"); return false; }
       if (form.password !== form.confirm)   { toast.error("Passwords do not match"); return false; }
-    }
-    if (step === 2) {
-      if (mode === "class" && !joinCode.trim()) { toast.error("Enter a join code"); return false; }
-      if (mode === "rep") {
-        if (!repForm.className.trim()) { toast.error("Class name is required"); return false; }
-        if (!repForm.major.trim())     { toast.error("Major is required"); return false; }
-        if (!repForm.reason.trim())    { toast.error("Please tell us why you want to be class rep"); return false; }
-      }
     }
     return true;
   };
@@ -133,43 +123,39 @@ export default function RegisterPage() {
     if (!validate()) return;
     setLoading(true);
     try {
-      const cred = await createUserWithEmailAndPassword(auth, form.email, form.password);
-      await updateProfile(cred.user, { displayName: form.displayName });
-      await createUserProfile({
-        uid: cred.user.uid, email: form.email, displayName: form.displayName,
-        role: "student", studentId: form.studentId, phone: form.phone,
-        createdAt: new Date().toISOString(), onboardingComplete: true,
-      });
-
-      const idToken = await cred.user.getIdToken();
-
-      if (mode === "class" && joinCode.trim()) {
-        const res = await fetch("/api/classes/join", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
-          body: JSON.stringify({ joinCode: joinCode.trim().toUpperCase() }),
-        });
-        if (!res.ok) {
-          const err = await res.json().catch(() => ({}));
-          toast.error(err.error || "Invalid join code — you can join later from your profile");
-        }
+      let currentUser = auth.currentUser;
+      if (setupOnly && !currentUser) throw new Error("Your sign-in expired. Please sign in again.");
+      if (!googleSetup && currentUser?.email?.toLowerCase() !== form.email.trim().toLowerCase()) {
+        currentUser = (await createUserWithEmailAndPassword(auth, form.email.trim(), form.password)).user;
+      }
+      if (!currentUser) throw new Error("Account session is missing");
+      if (!googleSetup && !resumeSetup) {
+        await updateProfile(currentUser, { displayName: `${form.firstName.trim()} ${form.lastName.trim()}` });
       }
 
-      if (mode === "rep") {
-        const res = await fetch("/api/admin-requests", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${idToken}` },
-          body: JSON.stringify(repForm),
-        });
-        if (res.ok) toast.success("Application submitted! You'll be notified when approved.");
-        else toast.error("Account created but application failed — try again from your profile.");
+      const token = await currentUser.getIdToken();
+      const response = await fetch("/api/registration", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          firstName: form.firstName.trim(),
+          lastName: form.lastName.trim(),
+          username: form.username.trim(),
+          university: form.university.trim(),
+          major: form.major.trim(),
+          termsAccepted,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(result.error || "Could not finish account setup. Please try again.");
       }
 
       toast.success("Welcome to UniLife!");
-      router.push("/dashboard");
-    } catch (err: any) {
-      if (err.code === "auth/email-already-in-use") toast.error("Email already registered");
-      else toast.error("Registration failed. Try again.");
+      router.push(result.onboardingComplete ? "/dashboard" : "/auth/onboarding");
+    } catch (err: unknown) {
+      if (err instanceof Error && "code" in err && err.code === "auth/email-already-in-use") toast.error("Email already registered");
+      else toast.error(err instanceof Error ? err.message : "Registration failed. Try again.");
     } finally {
       setLoading(false);
     }
@@ -180,21 +166,20 @@ export default function RegisterPage() {
     try {
       const { signInWithPopup } = await import("firebase/auth");
       const { googleProvider }  = await import("@/lib/firebase");
-      const { getUserProfile }  = await import("@/lib/firestore");
       const result  = await signInWithPopup(auth, googleProvider);
       const profile = await getUserProfile(result.user.uid);
       if (profile) {
-        // Existing user — go straight to dashboard
-        router.push("/dashboard");
+        router.push(profile.onboardingComplete === false ? "/auth/onboarding" : "/dashboard");
       } else {
-        // Brand-new Google user — create profile and send to onboarding
-        const { createUserProfile } = await import("@/lib/firestore");
-        await createUserProfile({
-          uid: result.user.uid, email: result.user.email!,
-          displayName: result.user.displayName || "Student",
-          role: "student", createdAt: new Date().toISOString(),
-        });
-        router.push("/auth/onboarding");
+        setGoogleSetup(true);
+        setStep(0);
+        setForm(previous => ({
+          ...previous,
+          firstName: result.user.displayName?.trim().split(/\s+/)[0] || "",
+          lastName: result.user.displayName?.trim().split(/\s+/).slice(1).join(" ") || "",
+          email: result.user.email || "",
+          username: (result.user.email?.split("@")[0] || "student").replace(/[^a-zA-Z0-9._-]/g, "").toLowerCase() || "student",
+        }));
       }
     } catch {
       toast.error("Google sign-in failed. Try again.");
@@ -207,108 +192,16 @@ export default function RegisterPage() {
   const headings = [
     { title: "Start your journey",      sub: "Create your free UniLife account" },
     { title: "Secure your account",     sub: "Choose a strong password"         },
-    { title: "How will you use UniLife?", sub: "Pick the path that fits you best" },
   ];
-
-  // ── Path options ──────────────────────────────────────────
-  const PATHS = [
-    {
-      key:   "solo" as Mode,
-      icon:  User,
-      label: "Solo",
-      desc:  "Just me — track my own studies",
-      color: { border: "#1e293b", bg: "#1e293b" },
-    },
-    {
-      key:   "class" as Mode,
-      icon:  Users,
-      label: "Join a Class",
-      desc:  "I have a code from my class rep",
-      color: { border: "#1d4ed8", bg: "#1d4ed8" },
-    },
-    {
-      key:   "rep" as Mode,
-      icon:  Shield,
-      label: "Class Rep",
-      desc:  "I want to manage a class",
-      color: { border: "#6d28d9", bg: "#6d28d9" },
-    },
-  ] as const;
+  const steps = setupOnly ? ["Account details"] : STEPS;
 
   return (
-    <div className="min-h-screen flex font-sans">
-
-      {/* ── Left panel ──────────────────────────────────────── */}
-      <div
-        className="hidden lg:flex lg:w-[44%] flex-col justify-between p-14 relative overflow-hidden"
-        style={{ background: "linear-gradient(160deg, #f3e7d4 0%, #b98a2e 50%, #8b5e1b 100%)" }}
-      >
-        <GeoBg />
-
-        <div className="absolute top-0 right-0 w-72 h-72 rounded-full -translate-y-1/2 translate-x-1/2"
-          style={{ background: "radial-gradient(circle, rgba(201,168,76,0.08) 0%, transparent 70%)" }} />
-        <div className="absolute bottom-0 left-0 w-56 h-56 rounded-full translate-y-1/2 -translate-x-1/2"
-          style={{ background: "radial-gradient(circle, rgba(201,168,76,0.06) 0%, transparent 70%)" }} />
-
-        {/* Logo */}
-        <div className="relative z-10 flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl flex items-center justify-center border border-[rgba(156,131,91,0.25)]"
-            style={{ background: "rgba(201,168,76,0.16)" }}>
-            <GraduationCap className="w-5 h-5" style={{ color: "#8b5e1b" }} />
-          </div>
-          <div>
-            <p className="text-[#30343b] font-bold text-[17px] leading-none tracking-tight">UniLife</p>
-            <p className="text-[11px] mt-0.5" style={{ color: "rgba(48,52,59,0.68)" }}>Student Portal</p>
-          </div>
-        </div>
-
-        {/* Quote & steps */}
-        <div className="relative z-10">
-          <div className="flex items-center gap-3 mb-8">
-            <div className="h-px w-8" style={{ background: "#b98a2e" }} />
-            <div className="w-1.5 h-1.5 rounded-full" style={{ background: "#b98a2e" }} />
-          </div>
-
-          <blockquote className="text-[26px] font-bold leading-[1.3] mb-3 tracking-tight" style={{ color: "#f5f0e8" }}>
-            "The best among you are those who learn and then teach others."
-          </blockquote>
-          <p className="text-[13px] mb-12" style={{ color: "rgba(48,52,59,0.64)" }}>
-            Knowledge shared is knowledge multiplied.
-          </p>
-
-          {/* Step tracker */}
-          <div className="flex flex-col gap-4">
-            {STEPS.map((s, i) => (
-              <div key={s} className="flex items-center gap-3">
-                <div
-                  className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold shrink-0 transition-all duration-300"
-                  style={{
-                    background: i < step ? "#b98a2e" : i === step ? "#fff" : "rgba(255,255,255,0.08)",
-                    color:      i < step ? "#30343b" : i === step ? "#30343b" : "rgba(48,52,59,0.42)",
-                  }}
-                >
-                  {i < step ? <CheckCircle size={14} /> : i + 1}
-                </div>
-                <span className="text-sm font-medium transition-all duration-300"
-                  style={{ color: i === step ? "#fff" : "rgba(255,255,255,0.3)" }}>
-                  {s}
-                </span>
-                {i === step && (
-                  <div className="ml-auto w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: "#b98a2e" }} />
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-
-        <p className="relative z-10 text-[11px]" style={{ color: "rgba(48,52,59,0.42)" }}>
-          Built for students, by students.
-        </p>
-      </div>
+    <div className="min-h-screen flex font-sans bg-[#faf8f1]">
+      <AuthBrandPanel steps={steps} activeStep={step} />
 
       {/* ── Right panel ─────────────────────────────────────── */}
-      <div className="flex-1 flex items-center justify-center p-6 sm:p-12 overflow-y-auto" style={{ background: "#faf8f3" }}>
-        <div className="w-full max-w-[400px] py-6">
+      <div className="flex-1 flex items-center justify-center p-5 sm:p-10 lg:p-12 overflow-y-auto" style={{ background: "rgba(250,248,241,0.9)" }}>
+        <div className="w-full max-w-[460px] rounded-[28px] border border-[#e9e1d2] bg-[#fffdf7] p-6 shadow-[0_24px_70px_rgba(74,57,29,0.08)] sm:p-9">
 
           {/* Mobile logo */}
           <div className="flex items-center gap-2.5 mb-8 lg:hidden">
@@ -316,12 +209,12 @@ export default function RegisterPage() {
               style={{ background: "linear-gradient(135deg, #d7b462, #c18d2a)", borderColor: "rgba(156,131,91,0.25)" }}>
               <GraduationCap className="w-5 h-5 text-[#fffaf0]" />
             </div>
-            <span className="font-bold text-[#30343b] text-lg tracking-tight">UniLife</span>
+            <span className="font-bold text-[#30343b] text-xl tracking-tight handwritten">UniLife</span>
           </div>
 
           {/* Mobile step dots */}
           <div className="flex items-center gap-2 mb-7 lg:hidden">
-            {STEPS.map((_, i) => (
+            {steps.map((_, i) => (
               <div key={i} className="h-1.5 rounded-full transition-all duration-300"
                 style={{
                   width:      i === step ? 24 : 8,
@@ -334,22 +227,23 @@ export default function RegisterPage() {
           <div className="hidden lg:flex items-center gap-3 mb-8">
             <div className="flex-1 h-1 rounded-full overflow-hidden bg-slate-200">
               <div className="h-full rounded-full transition-all duration-500"
-                style={{ width: `${((step + 1) / STEPS.length) * 100}%`, background: "#b98a2e" }} />
+                style={{ width: `${((step + 1) / steps.length) * 100}%`, background: "#b98a2e" }} />
             </div>
             <span className="text-[11px] font-semibold text-[#5c6470] shrink-0 uppercase tracking-wider">
-              {step + 1} / {STEPS.length}
+              {step + 1} / {steps.length}
             </span>
           </div>
 
           {/* Heading */}
-          <h2 className="text-[26px] font-bold text-[#30343b] mb-1 tracking-tight">{headings[step].title}</h2>
-          <p className="text-[#5c6470] text-sm mb-7">{headings[step].sub}</p>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#8b5e1b] mb-2">Join UniLife</p>
+          <h1 className="text-[2.55rem] leading-[1.05] font-bold handwritten text-[#30343b] mb-2 tracking-tight">{setupOnly ? "Finish your account" : headings[step].title}</h1>
+          <p className="text-[#5c6470] text-sm mb-7">{setupOnly ? "Complete your learner profile and agree to the Terms." : headings[step].sub}</p>
 
           {/* Google — step 0 only */}
-          {step === 0 && (
+          {step === 0 && !setupOnly && (
             <>
               <button onClick={handleGoogle} disabled={gLoading}
-                className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-2xl text-sm font-medium text-[#30343b] bg-white border border-[rgba(48,52,59,0.12)] hover:border-[rgba(48,52,59,0.18)] hover:shadow-md transition-all mb-5 disabled:opacity-50">
+                className="w-full flex items-center justify-center gap-3 px-4 py-3 rounded-xl text-sm font-medium text-[#30343b] bg-white border border-[rgba(48,52,59,0.16)] hover:bg-[#fffaf0] transition-colors mb-5 disabled:opacity-50">
                 {gLoading
                   ? <span className="w-4 h-4 border-2 border-slate-300 border-t-slate-600 rounded-full animate-spin" />
                   : GOOGLE_SVG}
@@ -369,25 +263,31 @@ export default function RegisterPage() {
             {/* STEP 0 — Info */}
             {step === 0 && (
               <div className="flex flex-col gap-4">
-                <Field label="Full Name *" placeholder="e.g. Sok Dara"
-                  value={form.displayName} onChange={set("displayName")} autoFocus />
-                <Field label="Email *" type="email" placeholder="you@example.com"
-                  value={form.email} onChange={set("email")} />
                 <div className="grid grid-cols-2 gap-3">
-                  <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Student ID <span className="normal-case font-normal text-slate-400">(optional)</span></label>
-                    <input
-                      type="text"
-                      placeholder="Auto-generated"
-                      value={form.studentId}
-                      onChange={e => setForm(p => ({ ...p, studentId: e.target.value }))}
-                      className="w-full px-4 py-3 rounded-2xl border border-slate-200 bg-white text-sm text-slate-800 outline-none transition-all placeholder:text-slate-300 focus:border-[#b98a2e] focus:ring-2 focus:ring-[rgba(201,168,76,0.12)]"
-                    />
-                    <p className="text-[11px] text-slate-400 -mt-0.5">Leave as-is or enter your real ID</p>
-                  </div>
-                  <Field label="Phone" placeholder="012 345 678"
-                    value={form.phone} onChange={set("phone")} />
+                  <Field label="First name *" placeholder="e.g. Sok"
+                    value={form.firstName} onChange={set("firstName")} autoFocus />
+                  <Field label="Surname *" placeholder="e.g. Dara"
+                    value={form.lastName} onChange={set("lastName")} />
                 </div>
+                {!setupOnly && <Field label="Email *" type="email" placeholder="you@example.com"
+                  value={form.email} onChange={set("email")} />
+                }
+                {setupOnly && <p className="text-xs text-slate-500">{googleSetup ? "Google account:" : "Signed-in account:"} {form.email}</p>}
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Username *</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. sokdara"
+                    value={form.username}
+                    onChange={e => setForm(p => ({ ...p, username: e.target.value.replace(/\s/g, "") }))}
+                    className="paper-input w-full px-4 py-3 text-sm text-slate-800 placeholder:text-slate-300"
+                  />
+                  <p className="text-[11px] text-slate-400 -mt-0.5">Used to identify your account</p>
+                </div>
+                <Field label="University (optional)" placeholder="Your university or college"
+                  value={form.university} onChange={set("university")} />
+                <Field label="Major (optional)" placeholder="e.g. Computer Science"
+                  value={form.major} onChange={set("major")} />
               </div>
             )}
 
@@ -440,71 +340,26 @@ export default function RegisterPage() {
               </div>
             )}
 
-            {/* STEP 2 — Path */}
-            {step === 2 && (
-              <div className="flex flex-col gap-3">
-                {PATHS.map(({ key, icon: Icon, label, desc, color }) => {
-                  const active = mode === key;
-                  return (
-                    <button key={key} type="button" onClick={() => setMode(key)}
-                      className="flex items-center gap-4 px-4 py-4 rounded-2xl border-2 text-left transition-all duration-200"
-                      style={{
-                        borderColor: active ? color.border : "#e2e8f0",
-                        background:  active ? color.bg : "#ffffff",
-                      }}>
-                      <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-all"
-                        style={{ background: active ? "rgba(255,255,255,0.15)" : "#f8fafc" }}>
-                        <Icon size={18} className={active ? "text-white" : "text-slate-400"} />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className={`text-sm font-semibold ${active ? "text-white" : "text-slate-800"}`}>{label}</p>
-                        <p className={`text-xs mt-0.5 ${active ? "text-white/65" : "text-slate-400"}`}>{desc}</p>
-                      </div>
-                      {active && <CheckCircle size={15} className="text-white/70 shrink-0" />}
-                    </button>
-                  );
-                })}
-
-                {/* Sub-forms */}
-                {mode === "class" && (
-                  <div className="p-4 rounded-2xl border border-blue-100 space-y-2 mt-1" style={{ background: "#eff6ff" }}>
-                    <label className="text-xs font-semibold text-blue-700 uppercase tracking-wider block">Join Code *</label>
-                    <input type="text" placeholder="e.g. CS2024" autoFocus
-                      value={joinCode} onChange={e => setJoinCode(e.target.value.toUpperCase())}
-                      maxLength={8}
-                      className="w-full px-3 py-2.5 rounded-xl border border-blue-200 bg-white text-sm font-mono uppercase tracking-widest text-blue-900 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100" />
-                    <p className="text-[11px] text-blue-400">Ask your class representative for this code.</p>
-                  </div>
-                )}
-
-                {mode === "rep" && (
-                  <div className="p-4 rounded-2xl border border-violet-100 space-y-3 mt-1" style={{ background: "#f5f3ff" }}>
-                    <p className="text-[11px] text-violet-600 font-medium leading-relaxed">
-                      You'll be registered as a student and promoted once a super admin approves your application.
-                    </p>
-                    <input autoFocus type="text" placeholder="Class name (e.g. Computer Science — Batch 2024)"
-                      value={repForm.className}
-                      onChange={e => setRepForm(p => ({ ...p, className: e.target.value }))}
-                      className="w-full px-3 py-2.5 rounded-xl border border-violet-200 bg-white text-sm text-slate-800 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-100" />
-                    <input type="text" placeholder="Major / Faculty (e.g. Computer Science)"
-                      value={repForm.major}
-                      onChange={e => setRepForm(p => ({ ...p, major: e.target.value }))}
-                      className="w-full px-3 py-2.5 rounded-xl border border-violet-200 bg-white text-sm text-slate-800 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-100" />
-                    <textarea rows={3} placeholder="Why do you want to be a class representative?"
-                      value={repForm.reason}
-                      onChange={e => setRepForm(p => ({ ...p, reason: e.target.value }))}
-                      className="w-full px-3 py-2.5 rounded-xl border border-violet-200 bg-white text-sm text-slate-800 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-100 resize-none" />
-                  </div>
-                )}
-
-                {mode === "solo" && (
-                  <p className="text-[12px] text-slate-400 text-center">
-                    You can always join a class later from your profile.
-                  </p>
-                )}
-              </div>
-            )}
           </div>
+
+          {step === 0 && (
+            <div className="mt-5 rounded-xl border border-[rgba(48,52,59,0.12)] bg-[#fffaf0] p-3.5">
+              <label className="flex items-start gap-2.5 text-sm text-[#49515d]">
+                <input
+                  type="checkbox"
+                  checked={termsAccepted}
+                  onChange={event => setTermsAccepted(event.target.checked)}
+                  className="mt-0.5 accent-[#8b5e1b]"
+                />
+                <span>
+                  I agree to the <Link href="/terms" target="_blank" className="font-semibold text-[#8b5e1b] underline underline-offset-2">Terms of Service</Link>.
+                  <span className="block mt-1 text-xs text-slate-500">
+                    <Link href="/privacy" target="_blank" className="font-semibold text-[#8b5e1b] underline underline-offset-2">Privacy Policy</Link> explains how your information is handled.
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
 
           {/* ── Navigation ───────────────────────────────────── */}
           <div className="flex gap-3 mt-8">
@@ -515,19 +370,19 @@ export default function RegisterPage() {
               </button>
             )}
             <div className="flex-1">
-              {step < STEPS.length - 1 ? (
+              {step < steps.length - 1 ? (
                 <button onClick={next}
                   className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-sm font-semibold text-[#fffaf0] transition-all hover:brightness-110 active:scale-[0.98]"
-                  style={{ background: "linear-gradient(135deg, #d7b462, #b08431)" }}>
+                  style={{ background: "linear-gradient(135deg, #b98a2e, #8b5e1b)" }}>
                   Continue <ArrowRight size={15} />
                 </button>
               ) : (
                 <button onClick={handleRegister} disabled={loading}
                   className="w-full flex items-center justify-center gap-2 py-3 rounded-2xl text-sm font-semibold text-[#fffaf0] transition-all hover:brightness-110 active:scale-[0.98] disabled:opacity-60"
-                  style={{ background: "linear-gradient(135deg, #d7b462, #b08431)" }}>
+                  style={{ background: "linear-gradient(135deg, #b98a2e, #8b5e1b)" }}>
                   {loading
                     ? <><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> Creating account…</>
-                    : mode === "rep" ? "Register & Apply" : "Create Account"}
+                    : setupOnly ? "Finish Account Setup" : "Create Learner Account"}
                 </button>
               )}
             </div>

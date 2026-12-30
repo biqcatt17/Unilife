@@ -1,9 +1,30 @@
-export type UserRole = "student" | "admin" | "superadmin";
+export type UserRole = "student" | "superadmin";
+export type SubscriptionStatus = "active" | "cancelled" | "pending";
+export type FinanceCurrencyDisplay = "single" | "dual";
+
+export interface Subscription {
+  plan: "plus";
+  status: SubscriptionStatus;
+  startedAt: string;
+  currentPeriodEnd: string;
+  paymentFailed?: boolean;
+}
+
+export interface PremiumGrant {
+  expiresAt: string;
+  grantedAt: string;
+  grantedBy: string;
+}
 
 export interface UserProfile {
   uid:                 string;
   email:               string;
   displayName:         string;
+  username?:           string;
+  firstName?:          string;
+  lastName?:           string;
+  university?:         string;
+  major?:              string;
   role:                UserRole;
   studentId?:          string;
   phone?:              string;
@@ -11,6 +32,18 @@ export interface UserProfile {
   monthlyBudgetUSD?:   number;
   classId?:            string;
   onboardingComplete?: boolean;
+  avatarPath?: string;
+  photoURL?: string | null;
+  notificationsEnabled?: boolean;
+  currency?:           string;   // e.g. "KHR", "USD" — display currency
+  financeCurrencyDisplay?: FinanceCurrencyDisplay;
+  billingProvider?: "paddle" | "stripe";
+  paddleCustomerId?: string;
+  paddleSubscriptionId?: string;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  subscription?: Subscription;
+  premiumGrant?: PremiumGrant | null;
 }
 
 export interface Class {
@@ -99,6 +132,8 @@ export interface Expense {
   amountUSD:    number;
   amountKHR:    number;
   exchangeRate: number;
+  amountLocal?: number;
+  currencyCode?: string;
   category:     ExpenseCategory;
   note?:        string;
   expenseDate:  string;
@@ -170,4 +205,25 @@ export interface FocusNote {
   date:       string;   // YYYY-MM-DD
   createdAt:  string;
   updatedAt:  string;
+}
+
+export type FocusMode = "focus" | "short" | "long";
+
+export interface FocusSession {
+  id:          string;
+  userId:      string;
+  minutes:     number;
+  mode:        FocusMode;
+  completedAt: string;
+  courseId?:   string;
+  note?:       string;
+}
+
+export interface FlashcardDeck {
+  id:        string;
+  userId:    string;
+  courseId?: string;
+  title:     string;
+  cards:     { question: string; answer: string }[];
+  createdAt: string;
 }

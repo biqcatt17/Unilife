@@ -43,24 +43,24 @@ export default function NotificationBanner() {
   };
 
   return (
-    <div className="paper-card flex items-center gap-3 bg-[#edf5ff] border border-blue-100 rounded-2xl px-4 py-3 mb-5">
-      <div className="w-8 h-8 bg-blue-100 rounded-xl flex items-center justify-center shrink-0">
-        <Bell size={15} className="text-blue-600" />
+    <div className="paper-card flex items-center gap-3 bg-[#fffaf0] border border-[#eadfc1] rounded-2xl px-4 py-3 mb-5">
+      <div className="w-8 h-8 bg-[#f5efe1] rounded-xl flex items-center justify-center shrink-0">
+        <Bell size={15} className="text-[#a87524]" />
       </div>
       <div className="flex-1 min-w-0">
-        <p className="text-[13px] font-semibold text-blue-900">Enable reminders</p>
-        <p className="text-[12px] text-blue-600">Get notified about tasks due today and upcoming events.</p>
+        <p className="text-[13px] font-semibold text-[#45474b]">Enable reminders</p>
+        <p className="text-[12px] text-[#77766f]">Get notified about tasks due today and upcoming events.</p>
       </div>
       <div className="flex items-center gap-2 shrink-0">
         <button
           onClick={handleEnable}
           disabled={loading}
-          className="paper-button px-3 py-1.5 rounded-xl bg-blue-600 text-white text-[12px] font-semibold hover:bg-blue-700 transition-colors disabled:opacity-60">
+          className="paper-button px-3 py-1.5 rounded-xl bg-[#a87524] text-white text-[12px] font-semibold hover:bg-[#8b5e1b] transition-colors disabled:opacity-60">
           {loading ? "Enabling…" : "Enable"}
         </button>
         <button onClick={handleDismiss}
-          className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-blue-100 transition-colors">
-          <X size={14} className="text-blue-400" />
+          className="w-7 h-7 flex items-center justify-center rounded-lg hover:bg-[#f5efe1] transition-colors">
+          <X size={14} className="text-[#a19b8e]" />
         </button>
       </div>
     </div>

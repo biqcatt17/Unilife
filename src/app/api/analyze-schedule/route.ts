@@ -1,6 +1,8 @@
 export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
-import { verifyAuth, unauthorized, serverError } from "@/lib/api-auth";
+import { verifyAuth, serverError, badRequest, forbidden, toErrorResponse } from "@/lib/api-auth";
+import { adminDb } from "@/lib/firebase-admin";
+import { isPlusActive } from "@/lib/subscription";
 
 const PROMPT = `You are a university schedule parser. The image may contain Khmer (ខ្មែរ) and/or English text.
 
@@ -24,31 +26,30 @@ const FREE_MODELS = [
   "google/gemma-4-26b-a4b-it:free",
 ];
 
-const MAX_BASE64_BYTES = 1.5 * 1024 * 1024; // 1.5 MB limit
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MIME_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export async function POST(req: NextRequest) {
   try {
-    await verifyAuth(req);
-  } catch {
-    return unauthorized();
+    const uid = await verifyAuth(req);
+    const profile = await adminDb.collection("users").doc(uid).get();
+    const userData = profile.data();
+    if (!isPlusActive(userData?.subscription, userData?.premiumGrant)) {
+      return forbidden("UniLife Plus is required for AI timetable import");
+    }
+  } catch (error) {
+    return toErrorResponse(error);
   }
 
   try {
     const formData = await req.formData();
     const file = formData.get("file") as File | null;
-    if (!file) return NextResponse.json({ error: "No file provided" }, { status: 400 });
-
-    if (file.size > 10 * 1024 * 1024) {
-      return NextResponse.json({ error: "File too large. Please use an image under 10 MB." }, { status: 400 });
-    }
+    if (!file || typeof file.arrayBuffer !== "function") return badRequest("An image file is required");
+    if (!MIME_TYPES.has(file.type) || file.size <= 0 || file.size > MAX_IMAGE_BYTES) return badRequest("Use a JPEG, PNG, or WebP image under 5 MB");
+    if (!process.env.OPENROUTER_API_KEY) return NextResponse.json({ error: "Schedule analysis is unavailable" }, { status: 503 });
 
     const bytes = await file.arrayBuffer();
-    let base64 = Buffer.from(bytes).toString("base64");
-
-    // Truncate if still too large to avoid OOM
-    if (base64.length > MAX_BASE64_BYTES) {
-      base64 = base64.slice(0, MAX_BASE64_BYTES);
-    }
+    const base64 = Buffer.from(bytes).toString("base64");
 
     // Try each free model until one works
     let lastError: any = null;
@@ -76,8 +77,8 @@ export async function POST(req: NextRequest) {
       const data = await res.json();
 
       if (!res.ok) {
-        console.error(`Model ${model} failed:`, data?.error?.message);
-        lastError = data;
+        console.error(`Schedule model request failed (${res.status})`);
+        lastError = true;
         continue; // try next model
       }
 
@@ -90,13 +91,21 @@ export async function POST(req: NextRequest) {
         courses = match ? JSON.parse(match[0]) : [];
       }
 
-      return NextResponse.json({ courses });
+      const validCourses = Array.isArray(courses) ? courses.filter((course: any) => course && typeof course === "object"
+        && typeof course.name === "string" && course.name.length <= 160
+        && typeof course.code === "string" && course.code.length <= 40
+        && typeof course.instructor === "string" && course.instructor.length <= 120
+        && typeof course.room === "string" && course.room.length <= 80
+        && Array.isArray(course.days) && course.days.length <= 7
+        && course.days.every((day: unknown) => ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].includes(day as string))
+        && /^([01]\d|2[0-3]):[0-5]\d$/.test(course.startTime)
+        && /^([01]\d|2[0-3]):[0-5]\d$/.test(course.endTime)) : [];
+      return NextResponse.json({ courses: validCourses });
     }
 
-    console.error("All models failed:", lastError);
+    console.error("All schedule model requests failed");
     return NextResponse.json({ error: "All AI models are currently busy. Please try again in a minute." }, { status: 503 });
   } catch (err) {
-    console.error("analyze-schedule error:", err);
     return serverError();
   }
 }

@@ -4,9 +4,10 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import { useAuth } from "@/context/AuthContext";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import {
-  updateUserProfile, getUserStudyLogs, getUserTasks, getFocusNotes,
+  updateUserProfile,
 } from "@/lib/firestore";
 import { getStorage } from "@/lib/firebase";
+import { getStudentDashboardSnapshot } from "@/lib/student-data";
 import {
   User, Mail, Phone, IdCard, Save, Shield, Pencil, X, Wallet,
   GraduationCap, Users, Clock, CheckCircle, XCircle, Camera,
@@ -14,8 +15,10 @@ import {
 } from "lucide-react";
 import { sendPasswordResetEmail, updateProfile } from "firebase/auth";
 import { auth } from "@/lib/firebase";
+import { isPlusActive, isPremiumGrantActive } from "@/lib/subscription";
 import toast from "react-hot-toast";
 import Image from "next/image";
+import Link from "next/link";
 
 // ─── Geometric SVG bg ────────────────────────────────────────
 function GeoBg() {
@@ -118,6 +121,8 @@ const INPUT_CLS = "w-full px-4 py-2.5 rounded-xl border border-[#e8e4da] text-sm
 
 export default function ProfilePage() {
   const { user, profile, refetchProfile } = useAuth();
+  const hasPlusAccess = isPlusActive(profile?.subscription, profile?.premiumGrant);
+  const hasManualPlusGrant = isPremiumGrantActive(profile?.premiumGrant);
 
   const [stats, setStats] = useState({ sessions: 0, focusMins: 0, notes: 0, tasks: 0 });
 
@@ -128,6 +133,8 @@ export default function ProfilePage() {
   });
 
   const [avatarUrl,       setAvatarUrl]       = useState<string | null>(null);
+  const [notificationsEnabled, setNotificationsEnabled] = useState(true);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
 
@@ -149,21 +156,41 @@ export default function ProfilePage() {
       studentId:        profile.studentId        || "",
       monthlyBudgetUSD: profile.monthlyBudgetUSD || 0,
     });
-    setAvatarUrl((profile as any).photoURL || user?.photoURL || null);
+    setNotificationsEnabled((profile as any).notificationsEnabled !== false);
+    if (!(profile as any).avatarPath) setAvatarUrl((profile as any).photoURL || user?.photoURL || null);
   }, [profile, user]);
 
   useEffect(() => {
+    let objectUrl: string | null = null;
+    let active = true;
+    const loadAvatar = async () => {
+      const path = (profile as any)?.avatarPath;
+      if (!path) return;
+      try {
+        const storage = await getStorage();
+        const { ref, getBytes } = await import("firebase/storage");
+        const bytes = await getBytes(ref(storage, path), 3 * 1024 * 1024);
+        if (!active) return;
+        objectUrl = URL.createObjectURL(new Blob([bytes]));
+        setAvatarUrl(objectUrl);
+      } catch { if (active) setAvatarUrl(null); }
+    };
+    void loadAvatar();
+    return () => { active = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
+  }, [profile]);
+
+  useEffect(() => {
     if (!user) return;
-    Promise.all([getUserStudyLogs(user.uid), getUserTasks(user.uid), getFocusNotes(user.uid)])
-      .then(([logs, tasks, notes]) => {
+    getStudentDashboardSnapshot(user.uid, profile?.classId)
+      .then((snapshot) => {
         setStats({
-          sessions:  logs.length,
-          focusMins: logs.reduce((s, l) => s + Math.round(l.hours * 60), 0),
-          notes:     notes.length,
-          tasks:     tasks.filter(t => t.status === "completed").length,
+          sessions: snapshot.studyLogs.length,
+          focusMins: snapshot.focusSummary.totalMinutes,
+          notes: snapshot.focusNotes.length,
+          tasks: snapshot.tasks.filter((task) => task.status === "completed").length,
         });
       }).catch(() => {});
-  }, [user]);
+  }, [user, profile?.classId]);
 
   const fetchRequests = useCallback(async () => {
     if (!user) return;
@@ -194,19 +221,63 @@ export default function ProfilePage() {
     const file = e.target.files?.[0];
     if (!file || !user) return;
     if (file.size > 3 * 1024 * 1024) return toast.error("Image must be under 3 MB");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return toast.error("Use a JPEG, PNG, or WebP image");
     setUploadingAvatar(true);
     try {
       const storage = await getStorage();
-      const { ref, uploadBytes, getDownloadURL } = await import("firebase/storage");
+      const { ref, uploadBytes, deleteObject } = await import("firebase/storage");
       const storageRef = ref(storage, `avatars/${user.uid}`);
-      await uploadBytes(storageRef, file);
-      const url = await getDownloadURL(storageRef);
-      await updateProfile(auth.currentUser!, { photoURL: url });
-      await updateUserProfile(user.uid, { photoURL: url } as any);
-      setAvatarUrl(url);
+      await deleteObject(storageRef).catch(() => {});
+      await uploadBytes(storageRef, file, { contentType: file.type });
+      await updateUserProfile(user.uid, { avatarPath: `avatars/${user.uid}`, photoURL: null } as any);
+      await updateProfile(auth.currentUser!, { photoURL: null });
+      setAvatarUrl(URL.createObjectURL(file));
       toast.success("Avatar updated!");
     } catch { toast.error("Upload failed"); }
     finally { setUploadingAvatar(false); }
+  };
+
+  const toggleNotifications = async () => {
+    if (!user) return;
+    const next = !notificationsEnabled;
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch("/api/notifications", { method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify({ enabled: next }) });
+      if (!response.ok) throw new Error("Could not update notification preference");
+      if (!next && typeof window !== "undefined") {
+        const { getMessaging, deleteToken, isSupported } = await import("firebase/messaging");
+        if (await isSupported()) await deleteToken(getMessaging((await import("@/lib/firebase")).default));
+      }
+      setNotificationsEnabled(next);
+      toast.success(next ? "Notifications enabled" : "Notifications turned off");
+    } catch { toast.error("Could not update notification preference"); }
+  };
+
+  const exportData = async () => {
+    if (!user) return;
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch("/api/account/export", { headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error();
+      const url = URL.createObjectURL(await response.blob());
+      const anchor = document.createElement("a"); anchor.href = url; anchor.download = "unilife-data.json"; anchor.click(); URL.revokeObjectURL(url);
+    } catch { toast.error("Could not export your data"); }
+  };
+
+  const deleteAccount = async () => {
+    if (!user || !window.confirm("Permanently delete your UniLife account and personal data? You will need to sign in again first if your session is older than five minutes.")) return;
+    setDeletingAccount(true);
+    try {
+      try {
+        const { getMessaging, deleteToken, isSupported } = await import("firebase/messaging");
+        if (await isSupported()) await deleteToken(getMessaging((await import("@/lib/firebase")).default));
+      } catch { /* server-side token cleanup still runs */ }
+      const token = await user.getIdToken();
+      const response = await fetch("/api/account", { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) { const result = await response.json().catch(() => ({})); throw new Error(result.error || "Could not delete account"); }
+      await auth.signOut(); window.location.assign("/");
+    } catch (error: any) { toast.error(error.message || "Could not delete account"); }
+    finally { setDeletingAccount(false); }
   };
 
   const handleSave = async (e: React.SyntheticEvent) => {
@@ -300,10 +371,10 @@ export default function ProfilePage() {
   };
 
   const initials    = profile?.displayName?.split(" ").map(n => n[0]).join("").toUpperCase().slice(0, 2) || "U";
-  const isAdmin     = profile?.role === "admin";
+  const isAdmin     = false;
   const isSuperAdmin = profile?.role === "superadmin";
 
-  const roleLabel = isSuperAdmin ? "Super Admin" : isAdmin ? "Class Representative" : "Student";
+  const roleLabel = isSuperAdmin ? "Super Admin" : "Student";
   const roleBadgeStyle = isSuperAdmin
     ? { background: "rgba(201,168,76,0.15)", color: "#b8872a", border: "1px solid rgba(201,168,76,0.25)" }
     : isAdmin
@@ -353,7 +424,7 @@ export default function ProfilePage() {
                 <div className="w-[88px] h-[88px] rounded-2xl shadow-lg overflow-hidden ring-[3px] ring-white"
                   style={{ background: "linear-gradient(135deg, #b98a2e, #a6731d)" }}>
                   {avatarUrl ? (
-                    <Image src={avatarUrl} alt="Avatar" width={88} height={88} className="w-full h-full object-cover" />
+                    <Image src={avatarUrl} alt="Avatar" width={88} height={88} unoptimized className="w-full h-full object-cover" />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center">
                       <span className="text-white text-[26px] font-bold">{initials}</span>
@@ -542,7 +613,7 @@ export default function ProfilePage() {
         </Card>
 
         {/* ── Class Rep Application ──────────────────────────── */}
-        {!isAdmin && !isSuperAdmin && (
+        {false && !isAdmin && !isSuperAdmin && (
           <Card className="mb-4">
             <SectionHeader
               icon={Target}
@@ -658,6 +729,17 @@ export default function ProfilePage() {
               <span className="text-sm text-slate-500">Role</span>
               <span className="text-sm font-semibold" style={{ color: "#b98a2e" }}>{roleLabel}</span>
             </div>
+            <div className="flex items-center justify-between gap-4 py-3.5">
+              <div>
+                <span className="text-sm text-slate-500">UniLife Plus</span>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {hasPlusAccess ? hasManualPlusGrant && !isPlusActive(profile?.subscription) ? "Active · admin grant" : "Active" : "Unlock premium tools"}
+                </p>
+              </div>
+              <Link href="/premium" className="rounded-lg bg-[#f8f1df] px-3 py-1.5 text-xs font-semibold text-[#8b5e1b]">
+                {hasPlusAccess ? "Manage" : "Upgrade"}
+              </Link>
+            </div>
             <div className="flex items-center justify-between py-3.5">
               <span className="text-sm text-slate-500">Member since</span>
               <span className="text-sm font-medium text-slate-700">
@@ -672,6 +754,26 @@ export default function ProfilePage() {
                 {user?.uid}
               </span>
             </div>
+          </div>
+        </Card>
+
+        <Card className="mb-4">
+          <SectionHeader icon={Shield} title="Privacy and data" />
+          <div className="px-6 py-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-slate-700">Push notifications</p>
+                <p className="text-xs text-slate-400 mt-0.5">Control UniLife reminders for this account.</p>
+              </div>
+              <button onClick={toggleNotifications} className="px-4 py-2 rounded-xl border border-[#e8e4da] text-sm font-semibold text-slate-700 hover:bg-[#f5f2ec]">
+                {notificationsEnabled ? "Turn off" : "Turn on"}
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-3 border-t border-[#f5f2ec] pt-4">
+              <button onClick={exportData} className="px-4 py-2 rounded-xl border border-[#e8e4da] bg-white text-sm font-semibold text-slate-700 hover:bg-[#f5f2ec]">Download my data</button>
+              <button onClick={deleteAccount} disabled={deletingAccount} className="px-4 py-2 rounded-xl border border-red-200 bg-red-50 text-sm font-semibold text-red-700 hover:bg-red-100 disabled:opacity-60">{deletingAccount ? "Deleting…" : "Delete account"}</button>
+            </div>
+            <p className="text-xs text-slate-400">Account deletion requires a recent sign-in. Shared class content is retained and de-identified.</p>
           </div>
         </Card>
 

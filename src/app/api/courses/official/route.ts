@@ -9,7 +9,7 @@ export async function GET(req: NextRequest) {
     const uid      = await verifyAuth(req);
     const userSnap = await adminDb.collection("users").doc(uid).get();
     const userData = userSnap.data();
-    if (userData?.role !== "admin") return forbidden("Admins only");
+    if (userData?.role !== "superadmin") return forbidden("Admins only");
 
     const classId = userData?.classId;
     if (!classId) return NextResponse.json([]);

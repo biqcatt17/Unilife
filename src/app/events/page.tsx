@@ -3,20 +3,22 @@
 import { useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
 import DashboardLayout from "@/components/layout/DashboardLayout";
-import { getUserRSVPs, rsvpToEvent, cancelRSVP, getEventRSVPs } from "@/lib/firestore";
+import { getUserRSVPs } from "@/lib/firestore";
 import { EventRSVP } from "@/types";
-import { Calendar, Plus, X, Trash2, MapPin, Clock, Users, Check, GraduationCap } from "lucide-react";
+import { Calendar, Plus, X, Trash2, MapPin, Clock, Users, Check, GraduationCap, Sparkles, Crown } from "lucide-react";
 import toast from "react-hot-toast";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
+import Link from "next/link";
+import { isPlusActive } from "@/lib/subscription";
 
 const MONTH_GRADIENTS = [
-  "from-blue-500 to-indigo-600",   "from-purple-500 to-pink-600",
-  "from-emerald-500 to-teal-600",  "from-amber-500 to-orange-500",
-  "from-red-500 to-rose-600",      "from-pink-500 to-fuchsia-600",
-  "from-indigo-500 to-violet-600", "from-teal-500 to-cyan-600",
-  "from-orange-500 to-amber-600",  "from-cyan-500 to-blue-600",
-  "from-rose-500 to-pink-600",     "from-green-500 to-emerald-600",
+  "from-[#b98a2e] to-[#a6731d]", "from-[#a77b38] to-[#80602f]",
+  "from-[#87947b] to-[#64745a]", "from-[#b98a2e] to-[#c9a85b]",
+  "from-[#a87962] to-[#805e4c]", "from-[#a77b38] to-[#8b5e1b]",
+  "from-[#8a7650] to-[#6d6044]", "from-[#71857c] to-[#536d63]",
+  "from-[#b98a2e] to-[#8b5e1b]", "from-[#8a8d78] to-[#68705d]",
+  "from-[#a87962] to-[#8b6250]", "from-[#87947b] to-[#68755d]",
 ];
 
 async function apiFetch(path: string, user: any, options?: RequestInit) {
@@ -46,9 +48,12 @@ export default function EventsPage() {
       const data = await res.json();
       setEvents(Array.isArray(data) ? data : []);
 
-      const counts = await Promise.all(
-        data.map((e: any) => getEventRSVPs(e.id).then(r => [e.id, r.length] as [string, number]))
-      );
+      const counts = await Promise.all(data.map(async (event: any) => {
+        const response = await apiFetch(`/api/events/${event.id}/rsvp`, user);
+        if (!response.ok) return [event.id, 0] as [string, number];
+        const summary = await response.json();
+        return [event.id, Number(summary.count) || 0] as [string, number];
+      }));
       setRsvpCounts(Object.fromEntries(counts));
     } catch (err) { console.error(err); }
     finally { setLoading(false); }
@@ -100,12 +105,15 @@ export default function EventsPage() {
     try {
       const existing = myRsvps.find(r => r.eventId === eventId);
       if (existing) {
-        await cancelRSVP(existing.id);
+        const response = await apiFetch(`/api/events/${eventId}/rsvp`, user, { method: "DELETE" });
+        if (!response.ok) throw new Error("Could not cancel RSVP");
         setMyRsvps(p => p.filter(r => r.id !== existing.id));
         setRsvpCounts(p => ({ ...p, [eventId]: Math.max(0, (p[eventId] || 1) - 1) }));
         toast.success("RSVP cancelled");
       } else {
-        const id = await rsvpToEvent(user.uid, eventId);
+        const response = await apiFetch(`/api/events/${eventId}/rsvp`, user, { method: "POST" });
+        if (!response.ok) throw new Error("Could not RSVP");
+        const { id } = await response.json();
         setMyRsvps(p => [...p, { id, userId: user.uid, eventId, rsvpedAt: new Date().toISOString() }]);
         setRsvpCounts(p => ({ ...p, [eventId]: (p[eventId] || 0) + 1 }));
         toast.success("You're going!");
@@ -136,8 +144,26 @@ export default function EventsPage() {
   const upcoming = events.filter(e => eventDateTime(e) >= now).length;
   const past     = events.filter(e => eventDateTime(e) <  now).length;
 
-  const canDelete = (event: any) =>
-    profile?.role === "admin" || event.createdBy === user?.uid;
+  const canDelete = (event: any) => event.createdBy === user?.uid;
+
+  // ── Plus: engagement summary (this month) ─────────────
+  const isPlus = isPlusActive(profile?.subscription, profile?.premiumGrant);
+  const engagement = (() => {
+    if (!isPlus) return null;
+    const thisMonth = new Date().toISOString().slice(0, 7);
+    const upcomingEvents = events.filter(e => eventDateTime(e) >= now);
+    const upcomingThisMonth = upcomingEvents.filter(e => e.eventDate.startsWith(thisMonth));
+    const rsvpedUpcoming = upcomingEvents.filter(e => myRsvps.some(r => r.eventId === e.id));
+    const nextUp = [...upcomingEvents].sort((a, b) => a.eventDate.localeCompare(b.eventDate))[0];
+    const pastAttended = events.filter(e => eventDateTime(e) < now && myRsvps.some(r => r.eventId === e.id)).length;
+    return {
+      upcomingThisMonth: upcomingThisMonth.length,
+      rsvpedUpcoming: rsvpedUpcoming.length,
+      nextUp: nextUp ?? null,
+      pastAttended,
+      rsvpRate: upcomingEvents.length ? Math.round((rsvpedUpcoming.length / upcomingEvents.length) * 100) : null,
+    };
+  })();
 
   return (
     <DashboardLayout>
@@ -151,6 +177,46 @@ export default function EventsPage() {
             <Plus size={16} /> Add Event
           </Button>
         </div>
+
+        {/* ── Plus: engagement summary ──────────────────────── */}
+        {engagement && events.length > 0 && (
+          <div className="paper-card p-4 md:p-5 border border-[#eadfc1] bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)]">
+            <div className="flex items-center gap-2 mb-3">
+              <Sparkles size={13} className="text-[#a87524]" />
+              <h2 className="text-[1.05rem] font-bold text-slate-800">Engagement</h2>
+              <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[#a87524] text-white">Plus</span>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">This month</p>
+                <p className="mt-2 text-[22px] font-bold text-slate-800 leading-none">{engagement.upcomingThisMonth}</p>
+                <p className="text-[11px] text-slate-400 mt-1">upcoming events</p>
+              </div>
+              <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">RSVP'd</p>
+                <p className="mt-2 text-[22px] font-bold text-slate-800 leading-none">{engagement.rsvpedUpcoming}</p>
+                <p className="text-[11px] text-slate-400 mt-1">{engagement.rsvpRate !== null ? `${engagement.rsvpRate}% of upcoming` : "—"}</p>
+              </div>
+              <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3">
+                <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">Attended</p>
+                <p className="mt-2 text-[22px] font-bold text-slate-800 leading-none">{engagement.pastAttended}</p>
+                <p className="text-[11px] text-slate-400 mt-1">events all-time</p>
+              </div>
+              <div className="rounded-2xl bg-white/90 border border-[#eee5d7] p-3 min-w-0">
+                <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400">Next up</p>
+                <p className="mt-2 text-[13px] font-bold text-slate-800 truncate">{engagement.nextUp ? engagement.nextUp.title : "—"}</p>
+                <p className="text-[11px] text-slate-400 mt-1">{engagement.nextUp ? new Date(engagement.nextUp.eventDate).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "nothing scheduled"}</p>
+              </div>
+            </div>
+          </div>
+        )}
+        {!isPlus && events.length > 0 && (
+          <Link href="/premium" className="flex items-center gap-3 px-4 py-3 rounded-2xl border border-dashed border-[#d9c28c] bg-[#fffdf8] hover:bg-[#fffaf0] transition-colors">
+            <Crown size={15} className="text-[#a87524] shrink-0" />
+            <p className="text-[13px] text-slate-600 flex-1">See your event engagement stats — RSVPs, attendance history, and what's next.</p>
+            <span className="text-[12px] font-semibold text-[#8b5e1b] shrink-0">Upgrade</span>
+          </Link>
+        )}
 
         <div className="paper-card p-3 md:p-4">
           <div className="flex gap-2 mb-6 flex-wrap">

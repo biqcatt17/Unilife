@@ -11,9 +11,16 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
     if (!snap.exists) return notFound();
     const eventData = snap.data();
     const userSnap  = await adminDb.collection("users").doc(uid).get();
-    const isAdmin   = userSnap.data()?.role === "admin";
+    const userData = userSnap.data();
+    const isClassAdmin = userData?.role === "superadmin" && eventData?.classId && eventData.classId === userData.classId;
     const isCreator = eventData?.createdBy === uid;
-    if (!isAdmin && !isCreator) return forbidden("You can only delete your own events");
+    if (!isClassAdmin && !isCreator) return forbidden("You can only delete your own events or events for your class");
+    const rsvps = await adminDb.collection("eventRSVPs").where("eventId", "==", id).get();
+    for (let index = 0; index < rsvps.docs.length; index += 350) {
+      const batch = adminDb.batch();
+      rsvps.docs.slice(index, index + 350).forEach(rsvp => batch.delete(rsvp.ref));
+      await batch.commit();
+    }
     await adminDb.collection("events").doc(id).delete();
     return NextResponse.json({ success: true });
   } catch (e: any) {

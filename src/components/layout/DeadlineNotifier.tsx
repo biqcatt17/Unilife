@@ -11,7 +11,7 @@ function urgencyLabel(daysLeft: number) {
   if (daysLeft < 0)  return { text: "Overdue",   color: "text-red-600",    bg: "bg-red-50",    dot: "bg-red-500"    };
   if (daysLeft === 0) return { text: "Due today", color: "text-orange-600", bg: "bg-orange-50", dot: "bg-orange-500" };
   if (daysLeft === 1) return { text: "Tomorrow",  color: "text-amber-600",  bg: "bg-amber-50",  dot: "bg-amber-400"  };
-  return                     { text: `${daysLeft}d left`, color: "text-blue-600", bg: "bg-blue-50", dot: "bg-blue-400" };
+  return                     { text: `${daysLeft}d left`, color: "text-[#8a7650]", bg: "bg-[#f5f0e5]", dot: "bg-[#b98a2e]" };
 }
 
 export default function DeadlineNotifier() {
@@ -65,7 +65,7 @@ export default function DeadlineNotifier() {
       >
         <Bell size={18} />
         {count > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-[#f28b82] rounded-full text-[10px] text-white font-bold flex items-center justify-center leading-none shadow-sm">
+          <span className="absolute -top-0.5 -right-0.5 w-4 h-4 bg-[#b98a2e] rounded-full text-[10px] text-white font-bold flex items-center justify-center leading-none shadow-sm">
             {count > 9 ? "9+" : count}
           </span>
         )}
@@ -88,8 +88,8 @@ export default function DeadlineNotifier() {
           {/* Task list */}
           {tasks.length === 0 ? (
             <div className="px-4 py-8 text-center">
-              <div className="w-10 h-10 rounded-full bg-green-50 flex items-center justify-center mx-auto mb-2">
-                <Bell size={16} className="text-green-500" />
+              <div className="w-10 h-10 rounded-full bg-[#edf0e9] flex items-center justify-center mx-auto mb-2">
+                <Bell size={16} className="text-[#718166]" />
               </div>
               <p className="text-sm text-[#30343b] font-medium">All caught up</p>
               <p className="text-xs text-[#77766f] mt-0.5">No tasks due in the next 3 days</p>
@@ -130,7 +130,7 @@ export default function DeadlineNotifier() {
           <Link
             href="/tasks"
             onClick={() => setOpen(false)}
-            className="flex items-center justify-between px-4 py-3 border-t border-[#efe6d7] text-sm font-medium text-[#1e4a3f] hover:bg-[#f4efe6] transition-colors"
+            className="flex items-center justify-between px-4 py-3 border-t border-[#efe6d7] text-sm font-medium text-[#8b5e1b] hover:bg-[#f4efe6] transition-colors"
           >
             View all tasks
             <ChevronRight size={14} />

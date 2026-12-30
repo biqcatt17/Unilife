@@ -1,40 +1,55 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
+import { isPlusActive } from "@/lib/subscription";
 import clsx from "clsx";
 import {
   LayoutDashboard, BookOpen, CheckSquare,
   ClipboardList, Calendar, Wallet,
-  User, LogOut, GraduationCap, Star, Clock, Zap, X, FileText, ShieldCheck,
+  LogOut, GraduationCap, Star, Clock, Zap, X, FileText, ShieldCheck, Crown, CalendarClock,
+  ChevronDown, ChevronUp, Settings, Sparkles, Bot,
+  type LucideIcon,
 } from "lucide-react";
 
-const navGroups = [
+type NavItem = { href: string; label: string; icon: LucideIcon; plusLabel?: string; plusIcon?: LucideIcon };
+
+const navGroups: { label: string; collapsible?: boolean; items: NavItem[] }[] = [
   {
-    label: "Overview",
+    label: "Home",
     items: [
-      { href: "/dashboard",  label: "Dashboard",  icon: LayoutDashboard },
+      { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
     ],
   },
   {
-    label: "Academic",
+    label: "Study",
     items: [
-      { href: "/courses",    label: "Courses",    icon: BookOpen        },
-      { href: "/tasks",      label: "Tasks",      icon: CheckSquare     },
-      { href: "/attendance", label: "Attendance", icon: ClipboardList   },
-      { href: "/grades",     label: "Grades",     icon: Star            },
-      { href: "/study",      label: "Study Log",  icon: Clock           },
+      { href: "/courses",    label: "Courses",  icon: BookOpen      },
+      { href: "/tasks",      label: "Tasks",     icon: CheckSquare   },
+      { href: "/attendance", label: "Attendance", icon: ClipboardList },
+      { href: "/grades",     label: "Grades",    icon: Star          },
+    ],
+  },
+  {
+    label: "More",       // collapsed by default
+    collapsible: true,
+    items: [
+      { href: "/study",      label: "Study Log", icon: Clock           },
       { href: "/notes",      label: "Notes",      icon: FileText        },
       { href: "/focus",      label: "Focus",      icon: Zap             },
+      { href: "/habits",     label: "Habit Coach", icon: Sparkles        },
+      { href: "/planner",    label: "Academic Planner", icon: CalendarClock },
+      { href: "/connections", label: "Connect ChatGPT", icon: Bot },
+      { href: "/events",     label: "Events",     icon: Calendar        },
     ],
   },
   {
-    label: "Life",
+    label: "Money & Membership",
     items: [
-      { href: "/events",     label: "Events",     icon: Calendar        },
-      { href: "/finance",    label: "Finance",    icon: Wallet          },
-      { href: "/profile",    label: "Profile",    icon: User            },
+      { href: "/finance",    label: "Finance",       icon: Wallet          },
+      { href: "/premium",    label: "UniLife Plus",   icon: Crown, plusLabel: "Manage Plan", plusIcon: Settings },
     ],
   },
 ];
@@ -59,6 +74,75 @@ function SidebarGeo() {
   );
 }
 
+// One nav group; collapsible ones start closed and auto-open when a child is active
+function CollapsibleGroup({ group, pathname, onClose, isPlus }: {
+  group: (typeof navGroups)[number];
+  pathname: string;
+  onClose?: () => void;
+  isPlus: boolean;
+}) {
+  const hasActive = group.items.some(({ href }) => pathname === href || pathname.startsWith(href + "/"));
+  const [expanded, setExpanded] = useState(group.collapsible ? hasActive : true);
+
+  // Follow the user if they navigate into/out of a collapsed group
+  useEffect(() => {
+    if (group.collapsible) setExpanded(hasActive);
+  }, [hasActive, group.collapsible]);
+
+  const Chevron = expanded ? ChevronUp : ChevronDown;
+
+  return (
+    <div className="mb-5">
+      {group.collapsible ? (
+        <button onClick={() => setExpanded(e => !e)}
+          className="w-full flex items-center justify-between px-2 mb-1.5 text-[10px] font-semibold uppercase tracking-widest"
+          style={{ color: "rgba(48,52,59,0.56)" }}
+          aria-expanded={expanded}>
+          {group.label}
+          <Chevron size={12} style={{ color: "rgba(48,52,59,0.4)" }} />
+        </button>
+      ) : (
+        <p className="text-[10px] font-semibold uppercase tracking-widest px-2 mb-1.5"
+          style={{ color: "rgba(48,52,59,0.56)" }}>
+          {group.label}
+        </p>
+      )}
+      {expanded && (
+        <ul className="flex flex-col gap-0.5">
+          {group.items.map(({ href, label, icon: Icon, plusLabel, plusIcon: PlusIcon }) => {
+            const active = pathname === href || pathname.startsWith(href + "/");
+            const shown = isPlus && plusLabel ? plusLabel : label;
+            const ShownIcon = isPlus && plusLabel ? (PlusIcon ?? Icon) : Icon;
+            return (
+              <li key={href}>
+                <Link
+                  href={href}
+                  onClick={onClose}
+                  aria-current={active ? "page" : undefined}
+                  className="paper-nav-link flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 hover:bg-[#f2eadb]"
+                  style={active ? {
+                    background: "rgba(201,168,76,0.14)",
+                    color: "#3a2d1e",
+                  } : {
+                    color: "rgba(48,52,59,0.72)",
+                  }}
+                >
+                  <ShownIcon
+                    size={15}
+                    className="shrink-0"
+                    style={{ color: active ? "#a6731d" : "rgba(48,52,59,0.58)" }}
+                  />
+                  {shown}
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export default function Sidebar({
   open = true,
   onClose,
@@ -68,17 +152,14 @@ export default function Sidebar({
 }) {
   const pathname = usePathname();
   const { profile, logout } = useAuth();
-  const isAdmin      = profile?.role === "admin";
+  const isAdmin      = false;
   const isSuperAdmin = profile?.role === "superadmin";
+  const isPlus       = isPlusActive(profile?.subscription, profile?.premiumGrant);
 
   const initials = profile?.displayName
     ?.split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2) || "U";
 
-  const roleLabel = profile?.role === "superadmin"
-    ? "Super Admin"
-    : profile?.role === "admin"
-    ? "Class Rep"
-    : "Student";
+  const roleLabel = profile?.role === "superadmin" ? "Super Admin" : "Student";
 
   return (
     <aside
@@ -116,40 +197,7 @@ export default function Sidebar({
       {/* Nav */}
       <nav className="relative z-10 flex-1 px-3 overflow-y-auto sidebar-scroll pb-2">
         {navGroups.map((group) => (
-          <div key={group.label} className="mb-5">
-            <p className="text-[10px] font-semibold uppercase tracking-widest px-2 mb-1.5"
-              style={{ color: "rgba(48,52,59,0.56)" }}>
-              {group.label}
-            </p>
-            <ul className="flex flex-col gap-0.5">
-              {group.items.map(({ href, label, icon: Icon }) => {
-                const active = pathname === href || pathname.startsWith(href + "/");
-                return (
-                  <li key={href}>
-                    <Link
-                      href={href}
-                      onClick={onClose}
-                      aria-current={active ? "page" : undefined}
-                      className="paper-nav-link flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 hover:bg-white/5"
-                      style={active ? {
-                        background: "rgba(201,168,76,0.14)",
-                        color: "#3a2d1e",
-                      } : {
-                        color: "rgba(48,52,59,0.72)",
-                      }}
-                    >
-                      <Icon
-                        size={15}
-                        className="shrink-0"
-                        style={{ color: active ? "#a6731d" : "rgba(48,52,59,0.58)" }}
-                      />
-                      {label}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
+          <CollapsibleGroup key={group.label} group={group} pathname={pathname} onClose={onClose} isPlus={isPlus} />
         ))}
 
         {/* Admin-only group */}
@@ -166,7 +214,7 @@ export default function Sidebar({
                   <li>
                     <Link href="/admin" onClick={onClose}
                       aria-current={active ? "page" : undefined}
-                      className="paper-nav-link flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 hover:bg-white/5"
+                      className="paper-nav-link flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 hover:bg-[#f2eadb]"
                       style={active ? { background: "rgba(201,168,76,0.14)", color: "#3a2d1e" } : { color: "rgba(48,52,59,0.72)" }}>
                       <ShieldCheck size={15} className="shrink-0"
                         style={{ color: active ? "#a6731d" : "rgba(48,52,59,0.58)" }} />
@@ -181,7 +229,7 @@ export default function Sidebar({
                   <li>
                     <Link href="/superadmin" onClick={onClose}
                       aria-current={active ? "page" : undefined}
-                      className="paper-nav-link flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 hover:bg-white/5"
+                      className="paper-nav-link flex items-center gap-3 px-2.5 py-2 rounded-xl text-[13px] font-medium transition-all duration-150 hover:bg-[#f2eadb]"
                       style={active ? { background: "rgba(201,168,76,0.14)", color: "#3a2d1e" } : { color: "rgba(48,52,59,0.72)" }}>
                       <ShieldCheck size={15} className="shrink-0"
                         style={{ color: active ? "#a6731d" : "rgba(48,52,59,0.58)" }} />

@@ -111,7 +111,7 @@ export const deleteEvent = (id: string) =>
 
 // ─── Event RSVPs ─────────────────────────────────────────────
 export const getEventRSVPs = (eventId: string) =>
-  apiFetch<EventRSVP[]>(`/api/events/${eventId}/rsvp`);
+  apiFetch<{ count: number; attending: boolean }>(`/api/events/${eventId}/rsvp`);
 
 export const getUserRSVPs = async (_userId: string): Promise<EventRSVP[]> => {
   // Fetched per-event; this is a client-side aggregation shortcut

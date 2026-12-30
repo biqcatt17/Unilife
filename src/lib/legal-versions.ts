@@ -1,0 +1,2 @@
+export const TERMS_VERSION = "2026-10-26";
+export const PRIVACY_NOTICE_VERSION = "2026-12-30";

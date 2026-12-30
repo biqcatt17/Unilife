@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { User, onAuthStateChanged, signOut } from "firebase/auth";
 import { doc, getDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
@@ -26,27 +26,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user,    setUser]    = useState<User | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
+  const profileRequest = useRef(0);
 
-  const fetchProfile = async (firebaseUser: User) => {
+  const fetchProfile = async (firebaseUser: User): Promise<UserProfile | null> => {
     const snap = await getDoc(doc(db, "users", firebaseUser.uid));
-    if (snap.exists()) setProfile(snap.data() as UserProfile);
+    return snap.exists() ? (snap.data() as UserProfile) : null;
   };
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      const request = ++profileRequest.current;
       setUser(firebaseUser);
-      if (firebaseUser) {
-        await fetchProfile(firebaseUser);
-      } else {
-        setProfile(null);
+      setProfile(null);
+      setLoading(true);
+
+      try {
+        const nextProfile = firebaseUser ? await fetchProfile(firebaseUser) : null;
+        if (request === profileRequest.current) setProfile(nextProfile);
+      } catch {
+        if (request === profileRequest.current) setProfile(null);
+      } finally {
+        if (request === profileRequest.current) setLoading(false);
       }
-      setLoading(false);
     });
-    return () => unsub();
+    return () => {
+      profileRequest.current += 1;
+      unsub();
+    };
   }, []);
 
   const refetchProfile = async () => {
-    if (user) await fetchProfile(user);
+    const request = ++profileRequest.current;
+    if (!user) {
+      setProfile(null);
+      return;
+    }
+    try {
+      const nextProfile = await fetchProfile(user);
+      if (request === profileRequest.current && auth.currentUser?.uid === user.uid) {
+        setProfile(nextProfile);
+      }
+    } catch {
+      if (request === profileRequest.current && auth.currentUser?.uid === user.uid) {
+        setProfile(null);
+      }
+    }
   };
 
   const logout = async () => {

@@ -7,7 +7,9 @@ import { db } from "./firebase";
 import {
   UserProfile, Course, Task, AttendanceRecord,
   Event, Expense, Enrollment, Grade, StudyLog, FocusNote, EventRSVP, Announcement, Class,
+  FlashcardDeck, FocusSession,
 } from "@/types";
+import type { Habit } from "@/lib/habit-coaching";
 
 // ─── Users ───────────────────────────────────────────────────
 export const createUserProfile = async (profile: UserProfile) => {
@@ -19,22 +21,31 @@ export const getUserProfile = async (uid: string) => {
   return snap.exists() ? (snap.data() as UserProfile) : null;
 };
 
+// ─── Exchange rates (live, fetched daily by Cloud Function) ──
+export type ExchangeRates = { rates: Record<string, number>; fetchedAt: string };
+export const getExchangeRates = async (): Promise<ExchangeRates | null> => {
+  try {
+    const snap = await getDoc(doc(db, "config", "exchangeRates"));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return { rates: (data.rates ?? {}) as Record<string, number>, fetchedAt: (data.fetchedAt as string) ?? "" };
+  } catch { return null; }
+};
+
 export const updateUserProfile = async (uid: string, data: Partial<UserProfile>) => {
   await setDoc(doc(db, "users", uid), data, { merge: true });
 };
 
 // ─── Courses ─────────────────────────────────────────────────
 export const getUserCourses = async (userId: string, classId?: string) => {
-  const queries: Promise<any>[] = [
+  const [personalSnap, officialSnap] = await Promise.all([
     getDocs(query(collection(db, "courses"), where("userId", "==", userId))),
-  ];
-  // Only fetch official courses if the student has a class
-  if (classId) {
-    queries.push(getDocs(query(collection(db, "courses"), where("isOfficial", "==", true), where("classId", "==", classId))));
-  }
-  const [personalSnap, officialSnap] = await Promise.all(queries);
-  const personal = personalSnap.docs.map((d: any) => ({ id: d.id, ...d.data() } as Course));
-  const official = officialSnap ? officialSnap.docs.map((d: any) => ({ id: d.id, ...d.data() } as Course)) : [];
+    classId
+      ? getDocs(query(collection(db, "courses"), where("isOfficial", "==", true), where("classId", "==", classId)))
+      : Promise.resolve(null),
+  ]);
+  const personal = personalSnap.docs.map(d => ({ id: d.id, ...d.data() } as Course));
+  const official = officialSnap?.docs.map(d => ({ id: d.id, ...d.data() } as Course)) ?? [];
   const seen = new Set(personal.map((c: Course) => c.id));
   return [...personal, ...official.filter((c: Course) => !seen.has(c.id))];
 };
@@ -189,6 +200,21 @@ export const deleteStudyLog = async (id: string) => {
   await deleteDoc(doc(db, "studyLogs", id));
 };
 
+// ─── Focus Sessions ───────────────────────────────────────────
+export const getUserFocusSessions = async (userId: string, limit = 500) => {
+  const q = query(collection(db, "focusSessions"), where("userId", "==", userId));
+  const snap = await getDocs(q);
+  return snap.docs
+    .map(d => ({ id: d.id, ...d.data() } as FocusSession))
+    .sort((a, b) => b.completedAt.localeCompare(a.completedAt))
+    .slice(0, limit);
+};
+
+export const saveFocusSession = async (data: Omit<FocusSession, "id">) => {
+  const ref = await addDoc(collection(db, "focusSessions"), data);
+  return ref.id;
+};
+
 // ─── Focus Notes ──────────────────────────────────────────────
 export const getFocusNotes = async (userId: string) => {
   const q = query(collection(db, "focusNotes"), where("userId", "==", userId));
@@ -212,23 +238,6 @@ export const deleteFocusNote = async (id: string) => {
 };
 
 // ─── Event RSVPs ──────────────────────────────────────────────
-export const rsvpToEvent = async (userId: string, eventId: string) => {
-  const ref = await addDoc(collection(db, "eventRSVPs"), {
-    userId, eventId, rsvpedAt: new Date().toISOString(),
-  });
-  return ref.id;
-};
-
-export const cancelRSVP = async (rsvpId: string) => {
-  await deleteDoc(doc(db, "eventRSVPs", rsvpId));
-};
-
-export const getEventRSVPs = async (eventId: string) => {
-  const q = query(collection(db, "eventRSVPs"), where("eventId", "==", eventId));
-  const snap = await getDocs(q);
-  return snap.docs.map(d => ({ id: d.id, ...d.data() } as EventRSVP));
-};
-
 export const getUserRSVPs = async (userId: string) => {
   const q = query(collection(db, "eventRSVPs"), where("userId", "==", userId));
   const snap = await getDocs(q);
@@ -273,4 +282,62 @@ export const createAnnouncement = async (data: Omit<Announcement, "id">) => {
 
 export const deleteAnnouncement = async (id: string) => {
   await deleteDoc(doc(db, "announcements", id));
+};
+
+// ─── Flashcard Decks (Plus) ───────────────────────────────────
+export const getFlashcardDecks = async (userId: string) => {
+  const q = query(collection(db, "flashcardDecks"), where("userId", "==", userId));
+  const snap = await getDocs(q);
+  return snap.docs
+    .map(d => ({ id: d.id, ...d.data() } as FlashcardDeck))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+};
+
+export const createFlashcardDeck = async (data: Omit<FlashcardDeck, "id">) => {
+  const ref = await addDoc(collection(db, "flashcardDecks"), data);
+  return ref.id;
+};
+
+export const deleteFlashcardDeck = async (id: string) => {
+  await deleteDoc(doc(db, "flashcardDecks", id));
+};
+
+// ─── Student habits ───────────────────────────────────────────
+export type UserHabit = Habit & { userId: string };
+
+export const getUserHabits = async (userId: string): Promise<UserHabit[]> => {
+  const q = query(collection(db, "userHabits"), where("userId", "==", userId));
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ id: d.id, ...d.data() } as UserHabit));
+};
+
+export const saveUserHabits = async (userId: string, habits: Habit[]) => {
+  const normalized = habits.map((habit) => ({
+    ...habit,
+    userId,
+    completedDates: habit.completedDates ?? [],
+  }));
+
+  await Promise.all(
+    normalized.map(async (habit) => {
+      // Habit template IDs repeat across accounts, so the Firestore path must
+      // include the owner UID to keep each student's copy independent.
+      const ref = doc(db, "userHabits", `${userId}__${habit.id}`);
+      await setDoc(ref, habit, { merge: true });
+      const legacyRef = doc(db, "userHabits", habit.id);
+      const legacy = await getDoc(legacyRef);
+      if (legacy.exists() && legacy.data().userId === userId) await deleteDoc(legacyRef);
+    })
+  );
+
+  return normalized;
+};
+
+export const upsertUserHabit = async (userId: string, habit: Habit) => {
+  const ref = doc(db, "userHabits", `${userId}__${habit.id}`);
+  await setDoc(ref, { ...habit, userId }, { merge: true });
+  const legacyRef = doc(db, "userHabits", habit.id);
+  const legacy = await getDoc(legacyRef);
+  if (legacy.exists() && legacy.data().userId === userId) await deleteDoc(legacyRef);
+  return { ...habit, userId } as UserHabit;
 };

@@ -5,6 +5,12 @@ admin.initializeApp();
 const db  = admin.firestore();
 const fcm = admin.messaging();
 
+function isInvalidRegistrationToken(result: PromiseSettledResult<string>): boolean {
+  if (result.status !== "rejected" || typeof result.reason !== "object" || result.reason === null || !("code" in result.reason)) return false;
+  const code = (result.reason as { code?: unknown }).code;
+  return code === "messaging/registration-token-not-registered" || code === "messaging/invalid-registration-token";
+}
+
 export const sendDeadlineReminders = onSchedule(
   { schedule: "every day 08:00", timeZone: "Asia/Phnom_Penh" },
   async () => {
@@ -78,10 +84,257 @@ export const sendDeadlineReminders = onSchedule(
         );
 
         // Clean up invalid tokens
-        const invalidTokens = tokens.filter((_, i) => results[i].status === "rejected");
+        const invalidTokens = tokens.filter((_, i) => isInvalidRegistrationToken(results[i]));
         if (invalidTokens.length > 0) {
           const remaining = tokens.filter(t => !invalidTokens.includes(t));
           await db.collection("users").doc(userId).update({ fcmTokens: remaining });
+        }
+      })
+    );
+  }
+);
+
+export const notifyPlusExpiring = onSchedule(
+  { schedule: "every day 09:00", timeZone: "Asia/Phnom_Penh" },
+  async () => {
+    const now = new Date();
+    const inThreeDays = new Date(now);
+    inThreeDays.setDate(inThreeDays.getDate() + 3);
+    const endStr = inThreeDays.toISOString().slice(0, 10);
+
+    const usersSnap = await db.collection("users")
+      .where("subscription.plan", "==", "plus")
+      .where("subscription.status", "==", "active")
+      .get();
+
+    await Promise.allSettled(
+      usersSnap.docs.map(async (userDoc) => {
+        const sub = userDoc.data().subscription;
+        if (!sub?.currentPeriodEnd) return;
+        if (sub.currentPeriodEnd.slice(0, 10) !== endStr) return; // notify exactly 3 days out
+        if (sub.expiryNotifiedAt) return; // already reminded
+
+        const tokens: string[] = userDoc.data().fcmTokens ?? [];
+        if (tokens.length === 0) {
+          await userDoc.ref.update({ "subscription.expiryNotifiedAt": now.toISOString() });
+          return;
+        }
+
+        const endDate = new Date(sub.currentPeriodEnd).toLocaleDateString();
+        const results = await Promise.allSettled(
+          tokens.map((token) =>
+            fcm.send({
+              token,
+              notification: {
+                title: "👑 UniLife Plus expires in 3 days",
+                body: `Your Plus access ends ${endDate}. Renew to keep the smart planner and weekly insights.`,
+              },
+              webpush: {
+                notification: { icon: "/favicon.ico", badge: "/favicon.ico", tag: "unilife-plus-expiry" },
+                fcmOptions: { link: "/premium" },
+              },
+            })
+          )
+        );
+
+        const invalidTokens = tokens.filter((_, i) => isInvalidRegistrationToken(results[i]));
+        const remaining = tokens.filter((t) => !invalidTokens.includes(t));
+        await userDoc.ref.update({
+          fcmTokens: remaining,
+          "subscription.expiryNotifiedAt": now.toISOString(),
+        });
+      })
+    );
+  }
+);
+
+// ─── Exchange rates ──────────────────────────────────────────────────────
+// Fetches daily USD-based rates from a free API (open.er-api.com, no key
+// required) into Firestore so the finance page shows live conversions.
+const RATE_CURRENCIES = [
+  "AED", "AFN", "ALL", "AMD", "AOA", "ARS", "AUD", "AWG", "AZN",
+  "BAM", "BBD", "BDT", "BHD", "BIF", "BMD", "BND", "BOB", "BRL",
+  "BSD", "BTN", "BWP", "BYN", "BZD", "CAD", "CDF", "CHF", "CLP",
+  "CNY", "COP", "CRC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP",
+  "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL",
+  "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HTG",
+  "HUF", "IDR", "ILS", "INR", "IQD", "IRR", "ISK", "JMD", "JOD",
+  "JPY", "KES", "KGS", "KHR", "KMF", "KRW", "KWD", "KYD", "KZT",
+  "LAK", "LBP", "LKR", "LRD", "LSL", "LYD", "MAD", "MDL", "MGA",
+  "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN",
+  "MYR", "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR",
+  "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR", "RON",
+  "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK", "SGD", "SHP",
+  "SLE", "SOS", "SRD", "SSP", "STN", "SYP", "SZL", "THB", "TJS",
+  "TMT", "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX",
+  "USD", "UYU", "UZS", "VED", "VES", "VND", "VUV", "WST", "XAF", "XCD",
+  "XCG", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWG",
+] as const;
+
+interface RatesResponse { result: string; rates?: Record<string, number> }
+
+export const updateExchangeRates = onSchedule(
+  { schedule: "every day 07:00", timeZone: "Asia/Phnom_Penh" },
+  async () => {
+    try {
+      const res = await fetch("https://open.er-api.com/v6/latest/USD");
+      if (!res.ok) throw new Error(`rates API ${res.status}`);
+      const data = (await res.json()) as RatesResponse;
+      if (data.result !== "success" || !data.rates) throw new Error("rates API returned no data");
+
+      const rates: Record<string, number> = { USD: 1 };
+      for (const code of RATE_CURRENCIES) {
+        const r = data.rates[code];
+        if (typeof r === "number" && r > 0) rates[code] = r;
+      }
+      // VED and VES are parallel codes for the Venezuelan bolívar; this rate
+      // feed publishes VES, so use the same USD conversion for VED.
+      if (!rates.VED && rates.VES) rates.VED = rates.VES;
+
+      await db.collection("config").doc("exchangeRates").set({
+        rates,
+        fetchedAt: new Date().toISOString(),
+        source: "open.er-api.com",
+      });
+      console.log(`Updated ${Object.keys(rates).length} exchange rates`);
+    } catch (err) {
+      console.error("Exchange rate update failed:", err);
+      // Keep yesterday's rates — never write a partial/empty doc
+    }
+  }
+);
+
+// ─── Weekly digest (Plus) ────────────────────────────────────────────────
+// Monday-morning push summarizing last week's focus score and delta vs the
+// prior week, using the same weighting as /api/premium-insights.
+
+function isoWeekId(d: Date): string {
+  d.setHours(0, 0, 0, 0);
+  const dayNum = (d.getDay() + 6) % 7; // Mon=0 … Sun=6
+  const thursday = new Date(d);
+  thursday.setDate(d.getDate() - dayNum + 3);
+  const isoYear = thursday.getFullYear();
+  const jan1 = new Date(isoYear, 0, 1);
+  const week = Math.floor((thursday.getTime() - jan1.getTime()) / 86400000);
+  return `${isoYear}-W${String(Math.floor(week / 7) + 1).padStart(2, "0")}`;
+}
+
+interface DigestRecord {
+  date?: string; hours?: number; status?: string; dueDate?: string;
+  score?: number; total?: number; amountUSD?: number; expenseDate?: string;
+}
+
+function computeDigestScore(logs: DigestRecord[], tasks: DigestRecord[], attendance: DigestRecord[], grades: DigestRecord[], expenses: DigestRecord[], weekAgoStr: string, todayStr: string): number {
+  const inWeek = (date?: string) => Boolean(date) && date! >= weekAgoStr && date! <= todayStr;
+
+  const studyLogs = logs.filter(l => inWeek(l.date));
+  const totalHours = studyLogs.reduce((s, l) => s + (l.hours || 0), 0);
+  const activeDays = new Set(studyLogs.map(l => l.date)).size;
+
+  const overdue = tasks.filter(t => t.status !== "completed" && t.dueDate && t.dueDate < todayStr).length;
+  const completedThisWeek = tasks.filter(t => t.status === "completed" && inWeek(t.dueDate)).length;
+  const taskScore = tasks.length
+    ? Math.min((completedThisWeek / Math.max(overdue + completedThisWeek, 1)) * 100, 100)
+    : 50;
+
+  const weekAttendance = attendance.filter(a => inWeek(a.date));
+  const present = weekAttendance.filter(a => a.status === "present").length;
+  const attendanceRate = weekAttendance.length ? (present / weekAttendance.length) * 100 : 70;
+
+  const gradePcts = grades.map(g => (typeof g.score === "number" && typeof g.total === "number" && g.total > 0 ? (g.score / g.total) * 100 : 0));
+  void gradePcts; // grades inform avgGrade display but not the focus score weights
+
+  const studyScore = Math.min((totalHours / 20) * 100, 100);
+  const consistencyScore = (activeDays / 7) * 100;
+  const attendanceScore = weekAttendance.length ? attendanceRate : 70;
+  return Math.round(studyScore * 0.35 + consistencyScore * 0.25 + taskScore * 0.2 + attendanceScore * 0.2);
+}
+
+export const sendWeeklyDigest = onSchedule(
+  { schedule: "every monday 08:30", timeZone: "Asia/Phnom_Penh" },
+  async () => {
+    const today = new Date();
+    const weekAgo = new Date(today);
+    weekAgo.setDate(weekAgo.getDate() - 6);
+    const key = (d: Date) => d.toISOString().slice(0, 10);
+    const weekAgoStr = key(weekAgo);
+    const todayStr = key(today);
+
+    const usersSnap = await db.collection("users")
+      .where("subscription.plan", "==", "plus")
+      .get();
+
+    await Promise.allSettled(
+      usersSnap.docs.map(async (userDoc) => {
+        const user = userDoc.data();
+        const sub = user.subscription;
+        // Active or cancelled-but-within-period, not expired
+        if (!sub || sub.plan !== "plus") return;
+        if (sub.status !== "active" && sub.status !== "cancelled") return;
+        if (sub.currentPeriodEnd && new Date(sub.currentPeriodEnd).getTime() < Date.now()) return;
+
+        const uid = userDoc.id;
+        const [logs, tasks, attendance, grades] = await Promise.all([
+          db.collection("studyLogs").where("userId", "==", uid).get(),
+          db.collection("tasks").where("userId", "==", uid).get(),
+          db.collection("attendance").where("userId", "==", uid).get(),
+          db.collection("grades").where("userId", "==", uid).get(),
+        ]);
+
+        const score = computeDigestScore(
+          logs.docs.map(d => d.data() as DigestRecord),
+          tasks.docs.map(d => d.data() as DigestRecord),
+          attendance.docs.map(d => d.data() as DigestRecord),
+          grades.docs.map(d => d.data() as DigestRecord),
+          [], weekAgoStr, todayStr,
+        );
+
+        // Prior week's snapshot for the delta
+        const prevId = isoWeekId(new Date(Date.now() - 7 * 86400000));
+        const prevSnap = await db.collection("users").doc(uid)
+          .collection("focusScores").doc(prevId).get();
+        const prevScore = typeof prevSnap.data()?.score === "number" ? prevSnap.data()!.score as number : null;
+
+        const delta = prevScore !== null ? score - prevScore : null;
+        const firstName = (user.displayName || "there").split(" ")[0];
+
+        let body: string;
+        if (delta === null) {
+          body = `Your focus score is ${score}/100. Open Weekly Insights to see what moved it.`;
+        } else if (delta > 0) {
+          body = `Your focus score is ${score}/100 — up ${delta} from last week. Keep the momentum!`;
+        } else if (delta < 0) {
+          body = `Your focus score is ${score}/100 — down ${Math.abs(delta)} from last week. Small sessions this week will lift it back up.`;
+        } else {
+          body = `Your focus score held steady at ${score}/100. Consistency compounds — nice work.`;
+        }
+
+        // Persist this week's snapshot
+        const weekId = isoWeekId(today);
+        await db.collection("users").doc(uid)
+          .collection("focusScores").doc(weekId).set({
+            weekId, score, weekEnd: todayStr, updatedAt: new Date().toISOString(),
+          }, { merge: true });
+
+        const tokens: string[] = user.fcmTokens ?? [];
+        if (tokens.length === 0) return;
+
+        const results = await Promise.allSettled(
+          tokens.map((token) =>
+            fcm.send({
+              token,
+              notification: { title: `✨ ${firstName}, your weekly focus score: ${score}/100`, body },
+              webpush: {
+                notification: { icon: "/favicon.ico", badge: "/favicon.ico", tag: "unilife-weekly-digest" },
+                fcmOptions: { link: "/dashboard" },
+              },
+            })
+          )
+        );
+
+        const invalidTokens = tokens.filter((_, i) => isInvalidRegistrationToken(results[i]));
+        if (invalidTokens.length > 0) {
+          await userDoc.ref.update({ fcmTokens: tokens.filter(t => !invalidTokens.includes(t)) });
         }
       })
     );

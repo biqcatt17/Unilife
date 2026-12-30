@@ -1,13 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
+import { isPlusActive } from "@/lib/subscription";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import { getAttendance, markAttendance, updateAttendance, getUserCourses } from "@/lib/firestore";
 import { AttendanceRecord, Course } from "@/types";
 import {
   ClipboardList, Plus, X, CheckCircle2, XCircle, Clock,
-  AlertTriangle, TrendingUp, TrendingDown, Settings, ShieldCheck, CalendarCheck,
+  AlertTriangle, TrendingUp, TrendingDown, Settings, ShieldCheck, CalendarCheck, Crown, Sparkles,
 } from "lucide-react";
 import toast from "react-hot-toast";
 
@@ -262,6 +264,71 @@ export default function AttendancePage() {
   const monthLabel = (key: string) =>
     new Date(key + "-01").toLocaleDateString("en-US", { month: "long", year: "numeric" });
 
+  // ── Plus: risk forecast ──────────────────────────────────
+  const isPlus = isPlusActive(profile?.subscription, profile?.premiumGrant);
+  const riskForecast = (() => {
+    if (!isPlus || !records.length) return null;
+    const now = new Date(); now.setHours(0, 0, 0, 0);
+    const todayKey = now.toISOString().split("T")[0];
+
+    // Sessions remaining in the semester per course (from today to end of settings.weeks window)
+    const remainingPerCourse = courses.map(c => {
+      const remaining = [] as string[];
+      for (let i = 0; i < settings.weeks * 7; i++) {
+        const d = new Date(now); d.setDate(now.getDate() + i);
+        const key = d.toISOString().split("T")[0];
+        const dow = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()];
+        if (i > 0 && c.days?.includes(dow) && key >= todayKey) remaining.push(key);
+      }
+      return { course: c, remaining: remaining.length };
+    }).filter(x => x.remaining > 0);
+
+    const totalRemaining = remainingPerCourse.reduce((s, x) => s + x.remaining, 0);
+    if (!totalRemaining) return null;
+
+    // If the student keeps current behavior (same absence ratio), what's the projected final rate?
+    const absentRatio = absent / records.length;
+    const projectedAbsences = Math.round(absentRatio * totalRemaining);
+    const projectedPresent = totalRemaining - projectedAbsences;
+    const totalFuture = records.length + totalRemaining;
+    const projectedRate = Math.round(((present + late + projectedPresent) / totalFuture) * 100);
+
+    // Safe absences left: how many more absences can they afford and still hit minRate?
+    const minPresent = Math.ceil((minRate / 100) * totalFuture);
+    const safeAbsencesLeft = Math.max(0, totalFuture - minPresent - absent);
+
+    return { totalRemaining, projectedRate, projectedAbsences, safeAbsencesLeft, atRisk: projectedRate < minRate };
+  })();
+
+  // ── Plus: per-course skippable days ──────────────────────
+  const skippable = (() => {
+    if (!isPlus || !courseStats.length) return [];
+    return courseStats
+      .map(x => {
+        const remainingSessions = courses.filter(c => c.id === x.course.id).reduce((sum, c) => {
+          let count = 0;
+          for (let i = 1; i <= settings.weeks * 7; i++) {
+            const d = new Date(); d.setDate(d.getDate() + i);
+            const dow = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"][d.getDay()];
+            if (c.days?.includes(dow)) count++;
+          }
+          return sum + count;
+        }, 0);
+        const total = x.total + remainingSessions;
+        if (!total) return null;
+        const maxAbsences = Math.floor(((100 - minRate) / 100) * total);
+        const canSkip = Math.max(0, maxAbsences - x.absences);
+        return {
+          course: x.course,
+          absences: x.absences,
+          canSkip,
+          atLimit: canSkip === 0,
+          rate: x.rate,
+        };
+      })
+      .filter(Boolean) as { course: Course; absences: number; canSkip: number; atLimit: boolean; rate: number | null }[];
+  })();
+
   return (
     <DashboardLayout>
 
@@ -286,6 +353,70 @@ export default function AttendancePage() {
           )}
         </div>
       </div>
+
+      {/* ── Plus: attendance risk forecast ────────────────── */}
+      {!loading && riskForecast && (
+        <div className={`rounded-2xl px-5 py-4 mb-5 border ${riskForecast.atRisk ? "border-red-200 bg-red-50" : "border-[#eadfc1] bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)]"}`}>
+          <div className="flex items-center gap-2 mb-3">
+            <Sparkles size={14} className={riskForecast.atRisk ? "text-red-600" : "text-[#a87524]"} />
+            <h2 className="text-[13px] font-semibold text-slate-800">Semester Attendance Forecast</h2>
+            <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[#a87524] text-white">Plus</span>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <p className={`text-[22px] font-bold leading-none ${riskForecast.atRisk ? "text-red-600" : "text-slate-800"}`}>{riskForecast.projectedRate}%</p>
+              <p className="text-[11px] text-slate-400 mt-1">projected final rate</p>
+            </div>
+            <div>
+              <p className="text-[22px] font-bold leading-none text-slate-800">{riskForecast.safeAbsencesLeft}</p>
+              <p className="text-[11px] text-slate-400 mt-1">safe absences left</p>
+            </div>
+            <div>
+              <p className="text-[22px] font-bold leading-none text-slate-800">{riskForecast.totalRemaining}</p>
+              <p className="text-[11px] text-slate-400 mt-1">sessions remaining</p>
+            </div>
+          </div>
+          <p className={`text-[12px] mt-3 font-medium ${riskForecast.atRisk ? "text-red-600" : "text-green-700"}`}>
+            {riskForecast.atRisk
+              ? `At your current pace you'll fall below the ${minRate}% minimum. Attend every session you can.`
+              : `You're on track to stay above the ${minRate}% minimum. Keep it up.`}
+          </p>
+        </div>
+      )}
+      {!loading && !isPlus && records.length > 0 && (
+        <Link href="/premium" className="flex items-center gap-3 px-4 py-3 rounded-2xl border border-dashed border-[#d9c28c] bg-[#fffdf8] hover:bg-[#fffaf0] transition-colors mb-5">
+          <Crown size={15} className="text-[#a87524] shrink-0" />
+          <p className="text-[13px] text-slate-600 flex-1">See your projected final attendance rate and how many absences you can still afford.</p>
+          <span className="text-[12px] font-semibold text-[#8b5e1b] shrink-0">Upgrade</span>
+        </Link>
+      )}
+
+      {/* ── Plus: per-course skippable days ───────────────── */}
+      {!loading && skippable.length > 0 && (
+        <div className="bg-white rounded-2xl p-5 border border-[#eadfc1] mb-5 card-lift bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)]">
+          <div className="flex items-center gap-2 mb-3">
+            <ShieldCheck size={14} className="text-[#a87524]" />
+            <h2 className="text-[13px] font-semibold text-slate-800">Can I skip today?</h2>
+            <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[#a87524] text-white">Plus</span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {skippable.map(s => (
+              <div key={s.course.id} className="flex items-center gap-3 px-3 py-2.5 rounded-xl bg-white/90 border border-[#eee5d7]">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[13px] font-semibold text-slate-800 truncate">{s.course.code}</p>
+                  <p className="text-[11px] text-slate-400">{s.absences} absence{s.absences === 1 ? "" : "s"} so far{s.rate !== null ? ` · ${s.rate}%` : ""}</p>
+                </div>
+                <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full shrink-0 ${
+                  s.atLimit ? "bg-red-50 text-red-600" : s.canSkip === 1 ? "bg-amber-50 text-amber-600" : "bg-green-50 text-green-600"
+                }`}>
+                  {s.atLimit ? "At limit" : `Can skip ${s.canSkip}`}
+                </span>
+              </div>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-400 mt-2.5">Based on your {minRate}% minimum and each course's remaining sessions this semester.</p>
+        </div>
+      )}
 
       {/* ── Today's Classes (quick-mark) ───────────────────── */}
       {!loading && todayCourses.length > 0 && (

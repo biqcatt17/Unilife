@@ -9,9 +9,12 @@ import {
 } from "@/lib/firestore";
 import { FocusNote, Course } from "@/types";
 import {
-  Plus, Trash2, Search, FileText, BookOpen, ChevronDown, Clock,
+  Plus, Trash2, Search, FileText, BookOpen, ChevronDown, Clock, Sparkles, Crown, X, ChevronLeft, ChevronRight,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { isPlusActive } from "@/lib/subscription";
+import { getFlashcardDecks, createFlashcardDeck, deleteFlashcardDeck } from "@/lib/firestore";
+import { FlashcardDeck } from "@/types";
 
 const TODAY = new Date().toISOString().split("T")[0];
 
@@ -85,6 +88,18 @@ export default function NotesPage() {
   const [dirty,     setDirty]     = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
+
+  // Plus: AI flashcards
+  const isPlus = isPlusActive(profile?.subscription, profile?.premiumGrant);
+  const [showCards,   setShowCards]   = useState(false);
+  const [cards,       setCards]       = useState<{ question: string; answer: string }[]>([]);
+  const [cardIndex,   setCardIndex]   = useState(0);
+  const [flipped,     setFlipped]     = useState(false);
+  const [genCards,    setGenCards]    = useState(false);
+  const [freeUsage,   setFreeUsage]   = useState<{ used: number; limit: number } | null>(null);
+  const [decks,       setDecks]       = useState<FlashcardDeck[]>([]);
+  const [deckOpen,    setDeckOpen]    = useState<FlashcardDeck | null>(null);
+  const [savingDeck,  setSavingDeck]  = useState(false);
 
   const contentRef  = useRef<HTMLTextAreaElement>(null);
   const autoSaveRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -195,6 +210,88 @@ export default function NotesPage() {
       setIsEditing(false);
       await load();
     } catch { toast.error("Failed to delete"); }
+  };
+
+  // ── Plus: generate AI flashcards from the current note ──
+  const generateFlashcards = async () => {
+    if (!user) return;
+    if (content.trim().length < 40) return toast.error("Write a bit more content first");
+    // Save first so nothing is lost
+    await handleSave();
+    setGenCards(true);
+    setShowCards(true); setCards([]); setCardIndex(0); setFlipped(false);
+    try {
+      const token = await user.getIdToken();
+      const res = await fetch("/api/flashcards", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ content }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not generate flashcards");
+      if (!data.cards?.length) throw new Error("No flashcards could be generated from this note");
+      setCards(data.cards);
+      if (typeof data.freeUsed === "number" && typeof data.freeLimit === "number") {
+        setFreeUsage({ used: data.freeUsed, limit: data.freeLimit });
+      }
+    } catch (error) {
+      setShowCards(false);
+      toast.error(error instanceof Error ? error.message : "Could not generate flashcards");
+    } finally {
+      setGenCards(false);
+    }
+  };
+
+  const flipCard = () => setFlipped(f => !f);
+  const nextCard = () => { setFlipped(false); setCardIndex(i => Math.min(i + 1, cards.length - 1)); };
+  const prevCard = () => { setFlipped(false); setCardIndex(i => Math.max(i - 1, 0)); };
+
+  const loadDecks = useCallback(async () => {
+    if (!user || !isPlus) return;
+    try { setDecks(await getFlashcardDecks(user.uid)); } catch { /* silent */ }
+  }, [user, isPlus]);
+  useEffect(() => { loadDecks(); }, [loadDecks]);
+
+  // Free tier: load AI usage counter
+  useEffect(() => {
+    if (!user || isPlus) return;
+    (async () => {
+      try {
+        const token = await user.getIdToken();
+        const res = await fetch("/api/flashcards", { headers: { Authorization: `Bearer ${token}` } });
+        if (res.ok) {
+          const d = await res.json();
+          if (!d.isPlus && typeof d.freeUsed === "number") setFreeUsage({ used: d.freeUsed, limit: d.freeLimit });
+        }
+      } catch { /* silent */ }
+    })();
+  }, [user, isPlus]);
+
+  const saveDeck = async () => {
+    if (!user || cards.length === 0) return;
+    setSavingDeck(true);
+    try {
+      await createFlashcardDeck({
+        userId: user.uid,
+        courseId: courseId || undefined,
+        title: title.trim() || "Untitled note",
+        cards,
+        createdAt: new Date().toISOString(),
+      });
+      toast.success("Deck saved! Find it in Study → Decks.");
+      loadDecks();
+    } catch { toast.error("Failed to save deck"); }
+    finally { setSavingDeck(false); }
+  };
+
+  const deleteDeck = async (id: string) => {
+    if (!confirm("Delete this deck?")) return;
+    try { await deleteFlashcardDeck(id); toast.success("Deck deleted"); loadDecks(); }
+    catch { toast.error("Failed to delete deck"); }
+  };
+
+  const openDeck = (deck: FlashcardDeck) => {
+    setDeckOpen(deck); setCards(deck.cards); setCardIndex(0); setFlipped(false); setShowCards(true);
   };
 
   // Cmd+S save
@@ -410,6 +507,20 @@ export default function NotesPage() {
 
                 {/* Right actions */}
                 <div className="flex items-center gap-2 ml-auto">
+                  {/* Plus: AI flashcards */}
+                  {isPlus ? (
+                    <button onClick={generateFlashcards} disabled={genCards || saving || !content.trim()}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-semibold border border-[#eadfc1] bg-[#fffaf0] text-[#8b5e1b] hover:bg-[#fff5e2] transition-colors disabled:opacity-50"
+                      title="Generate AI flashcards from this note">
+                      <Sparkles size={12} /> {genCards ? "Generating…" : "Flashcards"}
+                    </button>
+                  ) : (
+                    <span className="flex items-center gap-1.5 text-[11px] text-slate-400" title="AI flashcards are a UniLife Plus feature">
+                      <Crown size={12} className="text-[#c9b78a]" />
+                      {freeUsage ? `${Math.max(0, freeUsage.limit - freeUsage.used)} free left` : "Plus"}
+                    </span>
+                  )}
+
                   {/* Auto-save status */}
                   <div className="flex items-center gap-1 text-[11px]">
                     {saving ? (
@@ -485,6 +596,47 @@ export default function NotesPage() {
           )}
         </div>
       </div>
+
+      {/* ── Plus: AI flashcards modal ────────────────────── */}
+      {showCards && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => { setShowCards(false); setDeckOpen(null); }}>
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl relative" onClick={e => e.stopPropagation()}>
+            <button onClick={() => setShowCards(false)} className="absolute right-4 top-4 w-7 h-7 flex items-center justify-center rounded-lg hover:bg-slate-100 text-slate-400"><X size={15} /></button>
+            <div className="flex items-center gap-2 mb-1">
+              <Sparkles size={14} className="text-[#a87524]" />
+              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[#8b5e1b]">{deckOpen ? "Saved Deck · Plus" : "AI Flashcards · Plus"}</p>
+            </div>
+            {genCards || cards.length === 0 ? (
+              <div className="py-14 text-center">
+                <div className="w-9 h-9 border-2 border-[#eadfc1] border-t-[#a87524] rounded-full animate-spin mx-auto" />
+                <p className="text-sm text-slate-500 mt-4">Generating flashcards from your note…</p>
+              </div>
+            ) : (
+              <>
+                <p className="text-[11px] text-slate-400 mb-4">Card {cardIndex + 1} of {cards.length} · tap to flip</p>
+                <button onClick={flipCard}
+                  className="w-full min-h-[180px] rounded-2xl border border-[#eadfc1] p-6 text-left transition-all hover:border-[#d9c28c]"
+                  style={{ background: flipped ? "linear-gradient(135deg,#fffaf0,#fdf6e6)" : "#faf8f3" }}>
+                  {flipped ? (
+                    <p className="text-[14px] text-slate-700 leading-relaxed">{cards[cardIndex].answer}</p>
+                  ) : (
+                    <p className="text-[16px] font-semibold text-slate-800 leading-snug">{cards[cardIndex].question}</p>
+                  )}
+                  <p className="text-[10px] uppercase tracking-widest text-slate-400 mt-4">{flipped ? "Answer" : "Question — tap to reveal"}</p>
+                </button>
+                <div className="flex items-center justify-between mt-4">
+                  <button onClick={prevCard} disabled={cardIndex === 0} className="flex items-center gap-1 px-3 py-2 rounded-xl text-[12px] font-semibold border border-[#e8e4da] text-slate-600 hover:bg-slate-50 disabled:opacity-40"><ChevronLeft size={13} /> Prev</button>
+                  <div className="flex items-center gap-3">
+                    <button onClick={saveDeck} disabled={savingDeck || cards.length === 0} className="text-[11px] font-semibold text-[#8b5e1b] hover:underline disabled:opacity-40">{savingDeck ? "Saving…" : "Save deck"}</button>
+                    <button onClick={() => { setCards([]); setCardIndex(0); setFlipped(false); generateFlashcards(); }} disabled={genCards} className="text-[11px] text-slate-400 hover:text-[#8b5e1b] disabled:opacity-40">Regenerate</button>
+                  </div>
+                  <button onClick={nextCard} disabled={cardIndex === cards.length - 1} className="flex items-center gap-1 px-3 py-2 rounded-xl text-[12px] font-semibold text-white disabled:opacity-40" style={{ background: "linear-gradient(135deg,#b98a2e,#a6731d)" }}>Next <ChevronRight size={13} /></button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </DashboardLayout>
   );
 }

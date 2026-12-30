@@ -4,10 +4,12 @@ import {
   useEffect, useRef, useState, useCallback,
 } from "react";
 import { useAuth } from "@/context/AuthContext";
+import { isPlusActive } from "@/lib/subscription";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import {
   getUserCourses, getUserTasks, updateTask,
   getFocusNotes, saveFocusNote, updateFocusNote, deleteFocusNote, createStudyLog,
+  getUserFocusSessions, saveFocusSession,
 } from "@/lib/firestore";
 import { Course, Task } from "@/types";
 import {
@@ -19,6 +21,7 @@ import {
   Trees, Radio, Music, CheckCheck,
 } from "lucide-react";
 import toast from "react-hot-toast";
+import { trackProductEvent } from "@/lib/product-analytics";
 
 // ─── Themes ───────────────────────────────────────────────────
 const THEMES = [
@@ -71,7 +74,7 @@ const SOUNDS = [
 type SoundKey = typeof SOUNDS[number]["key"];
 
 // ─── Session record ───────────────────────────────────────────
-interface SessionRecord { mins: number; at: string; }
+interface SessionRecord { mins: number; at: string; date: string; }
 
 // ─── Human phrases ────────────────────────────────────────────
 function getPhrase(modeKey: ModeKey, running: boolean, sessions: number) {
@@ -245,7 +248,8 @@ function SessionStrip({ records, goal, accent, track, muted }:
 
 // ─── Main page ────────────────────────────────────────────────
 export default function FocusPage() {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
+  const isPremium = isPlusActive(profile?.subscription, profile?.premiumGrant);
 
   const [themeKey,    setThemeKey]    = useState<ThemeKey>("paper");
   const theme = THEMES.find(t => t.key === themeKey)!;
@@ -287,6 +291,8 @@ export default function FocusPage() {
   const [courses,    setCourses]    = useState<Course[]>([]);
   const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
   const [logCourse,  setLogCourse]  = useState("");
+  const [autoStarted, setAutoStarted] = useState(false);
+  const firstTaskSuggestion = tasks.find(task => task.status !== "completed")?.title ?? "Finish one important task";
 
   const [panel,       setPanel]       = useState<"notes" | "tasks" | "stats">("notes");
   const [drawerOpen,  setDrawerOpen]  = useState(false);
@@ -337,10 +343,18 @@ export default function FocusPage() {
       getUserTasks(user.uid),
       getUserCourses(user.uid),
       getFocusNotes(user.uid),
-    ]).then(([t, c, notes]) => {
+      getUserFocusSessions(user.uid),
+    ]).then(([t, c, notes, focusSessions]) => {
       setTasks(t.filter(x => x.status !== "completed"));
       setCourses(c);
       setAllNotes([...notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+      setSessionLog([...focusSessions]
+        .sort((a, b) => new Date(a.completedAt).getTime() - new Date(b.completedAt).getTime())
+        .map(session => ({
+          mins: session.minutes,
+          at: new Date(session.completedAt).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
+          date: new Date(session.completedAt).toISOString().split("T")[0],
+        })));
     }).catch(console.error);
   }, [user, today]);
 
@@ -368,11 +382,30 @@ export default function FocusPage() {
           setRunning(false);
           if (modeKey === "focus") {
             const mins = customMins.focus;
+            const finishedAt = new Date();
+            trackProductEvent("focus_session_completed", {
+              mode: modeKey,
+              minutes: mins,
+              sessionCount: sessions + 1,
+              courseId: logCourse || courses[0]?.id || null,
+            });
             setSessions(n => n + 1);
-            setSessionLog(prev => [...prev, {
+            const nextEntry = {
               mins,
-              at: new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
-            }]);
+              at: finishedAt.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" }),
+              date: finishedAt.toISOString().split("T")[0],
+            };
+            setSessionLog(prev => [...prev, nextEntry]);
+            if (user) {
+              saveFocusSession({
+                userId: user.uid,
+                minutes: mins,
+                mode: modeKey,
+                completedAt: finishedAt.toISOString(),
+                courseId: logCourse || courses[0]?.id,
+                note: reflection || "Focus sprint",
+              }).catch(() => {});
+            }
             setShowReflection(true);
             if (Notification.permission === "granted")
               new Notification("Focus session complete", { body: "Great work — take a break.", icon: "/favicon.ico" });
@@ -395,8 +428,28 @@ export default function FocusPage() {
   const toggleTimer = useCallback(() => {
     if (secsLeft === 0) { setSecsLeft(customMins[modeKey] * 60); return; }
     if (!running && Notification.permission === "default") Notification.requestPermission();
+    if (!running) {
+      trackProductEvent("focus_session_started", {
+        mode: modeKey,
+        minutes: customMins[modeKey],
+      });
+    }
     setRunning(r => !r);
   }, [secsLeft, running, customMins, modeKey]);
+
+  const quickStartFocus = useCallback(() => {
+    const nextGoal = goal || firstTaskSuggestion;
+    if (nextGoal) setGoal(nextGoal);
+    if (Notification.permission === "default") Notification.requestPermission();
+    setModeKey("focus");
+    setSecsLeft(customMins.focus * 60);
+    setRunning(true);
+    trackProductEvent("focus_session_started", {
+      mode: "focus",
+      minutes: customMins.focus,
+      quickStart: true,
+    });
+  }, [customMins.focus, firstTaskSuggestion, goal]);
 
   const resetTimer = useCallback(() => {
     clearInterval(intervalRef.current!);
@@ -406,6 +459,10 @@ export default function FocusPage() {
 
   // ── Fullscreen ────────────────────────────────────────────
   const toggleImmersive = useCallback(() => {
+    if (!isPremium) {
+      toast("Immersive Focus is available with UniLife Plus.");
+      return;
+    }
     if (!isImmersive) {
       document.documentElement.requestFullscreen?.().catch(() => {});
       setIsImmersive(true);
@@ -413,7 +470,7 @@ export default function FocusPage() {
       document.exitFullscreen?.().catch(() => {});
       setIsImmersive(false);
     }
-  }, [isImmersive]);
+  }, [isImmersive, isPremium]);
 
   useEffect(() => {
     const handler = () => { if (!document.fullscreenElement) setIsImmersive(false); };
@@ -466,6 +523,20 @@ export default function FocusPage() {
     }, 800);
   }, [noteTitle, noteBody]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!goal && tasks.length > 0 && sessionLog.length === 0) {
+      setGoal(firstTaskSuggestion);
+    }
+  }, [goal, tasks, sessionLog.length, firstTaskSuggestion]);
+
+  useEffect(() => {
+    if (!autoStarted && !running && sessionLog.length === 0 && tasks.length > 0) {
+      setGoal(firstTaskSuggestion);
+      quickStartFocus();
+      setAutoStarted(true);
+    }
+  }, [autoStarted, firstTaskSuggestion, quickStartFocus, running, sessionLog.length, tasks.length]);
+
   // ── Task toggle ───────────────────────────────────────────
   const toggleTask = async (task: Task) => {
     const next = new Set(checkedIds);
@@ -475,6 +546,25 @@ export default function FocusPage() {
   };
 
   // ── Session log ───────────────────────────────────────────
+  const finishReflection = useCallback(() => {
+    setShowReflection(false);
+    setReflection("");
+  }, []);
+
+  const keepMomentum = useCallback(() => {
+    const nextGoal = goal || firstTaskSuggestion;
+    if (nextGoal) setGoal(nextGoal);
+    setModeKey("focus");
+    setSecsLeft(customMins.focus * 60);
+    setRunning(true);
+    trackProductEvent("focus_session_started", {
+      mode: "focus",
+      minutes: customMins.focus,
+      followUp: true,
+    });
+    finishReflection();
+  }, [customMins.focus, finishReflection, firstTaskSuggestion, goal]);
+
   const logSession = async () => {
     if (!user) return;
     try {
@@ -483,9 +573,13 @@ export default function FocusPage() {
         date: today, hours: parseFloat((customMins.focus / 60).toFixed(2)),
         note: reflection || "Pomodoro session", createdAt: new Date().toISOString(),
       });
+      trackProductEvent("study_session_logged", {
+        hours: parseFloat((customMins.focus / 60).toFixed(2)),
+        reflectionLength: reflection.length,
+      });
       toast.success("Session logged!", { style: { background: "#1e293b", color: "#e2e8f0" } });
     } catch { toast.error("Failed to log"); }
-    setShowReflection(false); setReflection("");
+    finishReflection();
   };
 
   const totalFocusMins = sessionLog.reduce((s, r) => s + r.mins, 0);
@@ -689,6 +783,34 @@ export default function FocusPage() {
               </div>
             ))}
           </div>
+
+          {/* ── Plus: 30-day focus history ─────────────────── */}
+          {(() => {
+            const cutoff = new Date(); cutoff.setDate(cutoff.getDate() - 29);
+            const recent = sessionLog.filter((entry) => new Date(entry.date) >= cutoff);
+            const totalMins = recent.reduce((s, entry) => s + entry.mins, 0);
+            const days = new Set(recent.map((entry) => entry.date)).size;
+            const avg = days ? Math.round(totalMins / days) : 0;
+            return (
+              <div className="mt-2 pt-3" style={{ borderTop: `1px solid ${theme.border}` }}>
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[12px] font-semibold" style={{ color: theme.accent }}>30-Day Focus History</span>
+                  <span className="text-[9px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded-full text-white" style={{ background: theme.accent }}>Plus</span>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {[{ l: "Total", v: `${Math.floor(totalMins / 60)}h ${totalMins % 60}m` }, { l: "Days", v: `${days}/30` }, { l: "Avg/day", v: `${avg}m` }].map(({ l, v }) => (
+                    <div key={l} className="rounded-xl p-2" style={{ background: "rgba(0,0,0,0.18)" }}>
+                      <p className="text-[9px] uppercase tracking-wider" style={{ color: theme.muted }}>{l}</p>
+                      <p className="text-[14px] font-bold" style={{ color: theme.text }}>{v}</p>
+                    </div>
+                  ))}
+                </div>
+                <p className="text-[10px] mt-1.5" style={{ color: theme.muted }}>
+                  {recent.length} focus sessions in the last 30 days
+                </p>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -699,7 +821,10 @@ export default function FocusPage() {
           {SOUNDS.map(s => {
             const SIcon = s.icon;
             return (
-              <button key={s.key} onClick={() => setSoundKey(s.key)}
+              <button key={s.key} onClick={() => {
+                if (s.key !== "none" && !isPremium) return toast("Ambient sounds are available with UniLife Plus.");
+                setSoundKey(s.key);
+              }}
                 className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-all"
                 style={soundKey === s.key
                   ? { background: `${theme.accent}30`, color: theme.accent, border: `1px solid ${theme.accent}55` }
@@ -1069,6 +1194,17 @@ export default function FocusPage() {
           {/* ── Center: Timer column ────────────────────────── */}
           <div className="flex-1 flex flex-col items-center justify-center gap-4 min-w-0">
 
+            {sessionLog.length === 0 && !running && (
+              <div className="w-full max-w-xl rounded-2xl border border-[#eadfc1] bg-[#fffaf0] px-4 py-3 text-center shadow-sm" style={{ opacity: uiOpacity }}>
+                <p className="text-[10px] uppercase tracking-[0.18em] text-[#8b5e1b]">First win</p>
+                <p className="mt-1 text-lg font-semibold text-slate-900">Start a 25-minute focus sprint</p>
+                <p className="mt-1 text-sm text-slate-600">Your next task is already ready: {firstTaskSuggestion}</p>
+                <button onClick={quickStartFocus} className="mt-3 inline-flex items-center justify-center rounded-xl bg-[#b98a2e] px-4 py-2 text-sm font-semibold text-white hover:brightness-105">
+                  Start now
+                </button>
+              </div>
+            )}
+
             {/* Goal hero */}
             <div className="transition-opacity duration-700 text-center" style={{ opacity: uiOpacity }}>
               {goal ? (
@@ -1411,7 +1547,11 @@ export default function FocusPage() {
                 <CheckCircle2 size={24} style={{ color: "#818cf8" }} />
               </div>
               <p className="text-white font-bold text-lg">Session complete</p>
-              <p className="text-slate-400 text-sm mt-1">What did you accomplish?</p>
+              <p className="text-slate-400 text-sm mt-1">Keep the streak alive — what did you finish?</p>
+            </div>
+            <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/5 p-3 mb-3">
+              <p className="text-[10px] uppercase tracking-[0.18em] text-indigo-200/80">Momentum</p>
+              <p className="text-sm font-semibold text-white mt-1">Do one more 25-minute sprint before you switch tasks.</p>
             </div>
             <textarea
               value={reflection} onChange={e => setReflection(e.target.value)}
@@ -1426,13 +1566,25 @@ export default function FocusPage() {
                 {courses.map(c => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
               </select>
             )}
+            <div className="grid grid-cols-2 gap-2 mb-2">
+              <button onClick={keepMomentum}
+                className="py-2.5 rounded-xl text-white text-sm font-semibold transition-all hover:brightness-110"
+                style={{ background: "linear-gradient(135deg, #6366f1, #818cf8)" }}>
+                One more sprint
+              </button>
+              <button onClick={() => { setDrawerOpen(true); setPanel("tasks"); finishReflection(); }}
+                className="py-2.5 rounded-xl text-slate-100 text-sm font-semibold transition-all hover:bg-white/5"
+                style={{ border: "1px solid rgba(255,255,255,0.12)" }}>
+                Next task
+              </button>
+            </div>
             <div className="flex gap-2">
               <button onClick={logSession}
                 className="flex-1 py-2.5 rounded-xl text-white text-sm font-semibold transition-all hover:brightness-110"
-                style={{ background: "linear-gradient(135deg, #6366f1, #818cf8)" }}>
-                Log to Study Log
+                style={{ background: "linear-gradient(135deg, #0f172a, #1e293b)" }}>
+                Log study
               </button>
-              <button onClick={() => { setShowReflection(false); setReflection(""); }}
+              <button onClick={finishReflection}
                 className="px-4 py-2.5 rounded-xl text-slate-400 text-sm hover:bg-white/5 transition-colors">
                 Skip
               </button>

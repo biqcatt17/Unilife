@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/context/AuthContext";
+import { isPlusActive } from "@/lib/subscription";
 import DashboardLayout from "@/components/layout/DashboardLayout";
 import {
   getUserGrades, createGrade, updateGrade, deleteGrade, getUserCourses,
@@ -10,7 +11,7 @@ import { Grade, Course, AssessmentType } from "@/types";
 import {
   GraduationCap, Plus, X, Pencil, Trash2,
   Award, BookOpen, ChevronDown, ChevronUp,
-  Calculator, Trash, Download, AlertTriangle, Trophy, TrendingDown,
+  Calculator, Trash, Download, AlertTriangle, Trophy, TrendingDown, Sparkles,
 } from "lucide-react";
 import toast from "react-hot-toast";
 import {
@@ -55,6 +56,13 @@ const BLANK = {
   courseId: "", title: "", type: "Assignment" as AssessmentType,
   score: "", total: "100", date: new Date().toISOString().split("T")[0],
 };
+
+// ─── Plus: what-if projection ────────────────────────────────
+const WHAT_IF_SCENARIOS: { label: string; score: number }[] = [
+  { label: "Keep current pace", score: 0 },
+  { label: "Score 85% next", score: 85 },
+  { label: "Score 95% next", score: 95 },
+];
 
 // ─── GPA Calculator ──────────────────────────────────────────
 const GRADE_POINTS: Record<string, number> = {
@@ -458,6 +466,7 @@ function GradeModal({ courses, initial, onClose, onSave, saving }: {
 // ─── Page ────────────────────────────────────────────────────
 export default function GradesPage() {
   const { user, profile } = useAuth();
+  const isPremium = isPlusActive(profile?.subscription, profile?.premiumGrant);
   const [grades,    setGrades]    = useState<Grade[]>([]);
   const [courses,   setCourses]   = useState<Course[]>([]);
   const [loading,   setLoading]   = useState(true);
@@ -629,6 +638,36 @@ export default function GradesPage() {
                 </p>
               </>
             ) : <p className="text-[22px] font-bold text-slate-300">—</p>}
+          </div>
+        </div>
+      )}
+
+      {/* ── Plus: what-if projection ───────────────────────── */}
+      {isPremium && grades.length > 0 && (
+        <div className="bg-white rounded-2xl p-5 border border-[#eadfc1] mb-5 card-lift bg-[linear-gradient(135deg,#fffdf8_0%,#fdf6e6_100%)]">
+          <div className="flex items-center gap-2 mb-4">
+            <Sparkles size={14} className="text-[#a87524]" />
+            <h3 className="text-[13px] font-semibold text-slate-800">What-if Projection</h3>
+            <span className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full bg-[#a87524] text-white">Plus</span>
+          </div>
+          <p className="text-[12px] text-slate-500 mb-3">
+            Your overall average if your next assessment lands in each range.
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {WHAT_IF_SCENARIOS.map(({ label, score }) => {
+              const projected = score === 0
+                ? overallAvg
+                : (overallAvg! * grades.length + score) / (grades.length + 1);
+              if (projected === null) return null;
+              const g = letterGrade(projected);
+              return (
+                <div key={label} className="rounded-2xl border border-[#eee5d7] p-4">
+                  <p className="text-[11px] uppercase tracking-[0.14em] text-slate-400 mb-1">{label}</p>
+                  <p className="text-[24px] font-bold leading-none" style={{ color: g.color }}>{g.letter}</p>
+                  <p className="text-[11px] text-slate-400 mt-1">{fmtPct(projected)} · {g.gpa.toFixed(2)} / 4.00</p>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
